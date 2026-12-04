@@ -210,16 +210,16 @@ fun DateTimePickerPanel() {
                             colors = TimePickerDefaults.colors(
                                 clockDialColor = Color.DarkGray,
                                 clockDialSelectedContentColor = MaterialTheme.colorScheme.surfaceContainer,
-                                clockDialUnselectedContentColor = MaterialTheme.colorScheme.onSurface,
+                                clockDialContentColor = MaterialTheme.colorScheme.onSurface,
                                 selectorColor = MaterialTheme.colorScheme.onSurface,
                                 periodSelectorBorderColor = MaterialTheme.colorScheme.onSurface,
                                 periodSelectorSelectedContainerColor = MaterialTheme.colorScheme.onSurface,
                                 periodSelectorSelectedContentColor = MaterialTheme.colorScheme.surfaceContainer,
-                                periodSelectorUnselectedContentColor = Color.Gray,
+                                periodSelectorContentColor = Color.Gray,
                                 timeSelectorSelectedContainerColor = MaterialTheme.colorScheme.onSurface,
                                 timeSelectorSelectedContentColor = MaterialTheme.colorScheme.surfaceContainer,
-                                timeSelectorUnselectedContainerColor = Color.DarkGray,
-                                timeSelectorUnselectedContentColor = MaterialTheme.colorScheme.onSurface
+                                timeSelectorContainerColor = Color.DarkGray,
+                                timeSelectorContentColor = MaterialTheme.colorScheme.onSurface
                             ),
                             modifier = Modifier.padding(vertical = settings.value.padding.dp)
                         )

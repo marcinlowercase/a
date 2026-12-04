@@ -1196,8 +1196,8 @@ fun SettingsPanel(
                     // --- ALL OTHER SETTINGS VIEWS ---
                     SettingPanelView.CORNER_RADIUS -> SliderSetting(
                         onBackClick = onBackClick,
-                        valueRange = 0f..55f,
-                        steps = 5499,
+                        valueRange = 0f..65f,
+                        steps = 6499,
                         textFieldValueFun = { src -> src.take(2) + "." + src.substring(2, 4) },
                         iconID = R.drawable.ic_adjust_corner_radius,
                         field = BrowserSettingField.CORNER_RADIUS
