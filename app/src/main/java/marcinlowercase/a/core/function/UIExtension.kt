@@ -205,9 +205,12 @@ fun String.toDomain(): String {
     }
 
     return try {
-        java.net.URL(this).host?.let {
-            if (it.startsWith("www.", ignoreCase = true)) it.substring(4) else it
-        } ?: this
+        val host = java.net.URL(this).host
+        when {
+            !host.isNullOrBlank() -> if (host.startsWith("www.", ignoreCase = true)) host.substring(4) else host
+            this.startsWith("file://", ignoreCase = true) -> this.toUri().lastPathSegment?.takeIf { it.isNotBlank() } ?: this
+            else -> this
+        }
     } catch (_: Exception) {
         this
     }

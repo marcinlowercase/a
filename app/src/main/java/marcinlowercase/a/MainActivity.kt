@@ -424,7 +424,16 @@ class MainActivity : ComponentActivity() {
 
 
         lifecycleScope.launch(Dispatchers.IO) {
-            cacheDir.listFiles()?.forEach { it.delete() }
+            cacheDir.listFiles()?.forEach {
+                if (it.name != "opened_files") it.delete()
+            }
+            val openedDir = File(cacheDir, "opened_files")
+            if (openedDir.exists()) {
+                val cutoff = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000
+                openedDir.listFiles()?.forEach { child ->
+                    if (child.lastModified() < cutoff) child.deleteRecursively()
+                }
+            }
         }
 //        GeckoRuntime.getDefault(applicationContext)
 
@@ -2875,14 +2884,42 @@ fun BrowserScreen(
                 activeOnHighlight = onHighlightState,
                 activeOffHighlight = offHighlightState,
                 onTitleChangeFun = { eventTabId, _, title ->
+                    val targetTab = viewModel.tabs.find { it.id == eventTabId }
+                        ?: if (viewModel.isStandaloneMode.value && viewModel.pwaTab.value?.id == eventTabId) viewModel.pwaTab.value else null
+                    val tabUrl = targetTab?.currentURL ?: viewModel.activeTab?.currentURL ?: ""
+                    val isPdfTab = tabUrl.substringBefore('?').substringBefore('#')
+                        .endsWith(".pdf", ignoreCase = true)
 
-                    viewModel.updateTabById(eventTabId) { it.copy(currentTitle = title) }
+                    var shouldIgnoreTitle = false
+                    if (isPdfTab) {
+                        val trimmedTitle = title.trim()
+                        val isViewerPlaceholder = trimmedTitle.equals("PDF.js", ignoreCase = true) ||
+                            trimmedTitle.equals("PDF.js viewer", ignoreCase = true)
+                        if (isViewerPlaceholder) {
+                            shouldIgnoreTitle = true
+                        } else {
+                            val fileName = tabUrl.toDomain()
+                            val baseName = fileName.substringBeforeLast('.')
+                            val isFilenameOnly = trimmedTitle.equals(fileName, ignoreCase = true) ||
+                                (baseName.isNotBlank() && trimmedTitle.equals(baseName, ignoreCase = true))
+                            val existingTitle = targetTab?.currentTitle?.trim().orEmpty()
+                            val hasExistingRealTitle = existingTitle.isNotBlank() &&
+                                !existingTitle.equals("PDF.js", ignoreCase = true) &&
+                                !existingTitle.equals("PDF.js viewer", ignoreCase = true) &&
+                                !existingTitle.equals(fileName, ignoreCase = true) &&
+                                !(baseName.isNotBlank() && existingTitle.equals(baseName, ignoreCase = true))
+                            if (isFilenameOnly && hasExistingRealTitle) {
+                                shouldIgnoreTitle = true
+                            }
+                        }
+                    }
 
+                    if (!shouldIgnoreTitle) {
+                        viewModel.updateTabById(eventTabId) { it.copy(currentTitle = title) }
 
-                    val url = viewModel.activeTab!!.currentURL
-                    viewModel.addHistory(url, title)
-
-
+                        val url = viewModel.activeTab!!.currentURL
+                        viewModel.addHistory(url, title)
+                    }
                 },
                 onProgressChange = { eventTabId, int ->
                     viewModel.setTabLoading(eventTabId, int < 100)

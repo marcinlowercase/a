@@ -278,10 +278,35 @@ fun TabsPanel(
                         val tabIndex = pageIndex - 1
                         val tab = viewModel.tabs[tabIndex]
 
-                        val title = if (tab.currentURL == "about:blank") {
-                            stringResource(R.string.placeholder_blank_page)
-                        } else {
-                            tab.currentTitle.ifBlank { tab.currentURL.toDomain() }
+                        val isLocalPdf = tab.currentURL.startsWith("file://", ignoreCase = true) &&
+                            tab.currentURL.substringBefore('?').substringBefore('#')
+                                .endsWith(".pdf", ignoreCase = true)
+                        val domainOrFileName = tab.currentURL.toDomain()
+                        val title = when {
+                            tab.currentURL == "about:blank" -> {
+                                stringResource(R.string.placeholder_blank_page)
+                            }
+                            isLocalPdf -> {
+                                val baseName = domainOrFileName.substringBeforeLast('.')
+                                val escapedFull = Regex.escape(domainOrFileName)
+                                var stripped = tab.currentTitle.trim()
+                                    .replace(Regex("\\s+-\\s+$escapedFull$", RegexOption.IGNORE_CASE), "")
+                                    .trim()
+                                if (baseName.isNotBlank()) {
+                                    val escapedBase = Regex.escape(baseName)
+                                    stripped = stripped
+                                        .replace(Regex("\\s+-\\s+$escapedBase$", RegexOption.IGNORE_CASE), "")
+                                        .trim()
+                                }
+                                val finalTitle = if (
+                                    stripped.equals(domainOrFileName, ignoreCase = true) ||
+                                    (baseName.isNotBlank() && stripped.equals(baseName, ignoreCase = true))
+                                ) "" else stripped
+                                finalTitle.ifBlank { stringResource(R.string.placeholder_pdf_file) }
+                            }
+                            else -> {
+                                tab.currentTitle.ifBlank { domainOrFileName }
+                            }
                         }
                         val faviconUrl = tab.currentFaviconUrl.ifBlank {
                             getFaviconUrlFromGoogleServer(tab.currentURL)

@@ -168,6 +168,7 @@
     <string name="placeholder_pin_label">pin label</string>
     <string name="placeholder_url">search / url / html</string>
     <string name="placeholder_blank_page">blank page</string>
+    <string name="placeholder_pdf_file">pdf file</string>
     <string name="placeholder_icon_link">custom icon url / svg code</string>
     <string name="placeholder_profile">profile</string>
     <string name="placeholder_describe_app">describe your app</string>
