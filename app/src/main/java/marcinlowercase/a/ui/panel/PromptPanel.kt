@@ -60,6 +60,8 @@ fun PromptPanel(
     isUrlBarVisible: Boolean,
     state: JsDialogState?,
     onDismiss: () -> Unit,
+    hasContentBelow: Boolean = isUrlBarVisible,
+    isVisibleOverride: Boolean? = null,
 ) {
     val viewModel = LocalBrowserViewModel.current
     val uiState = viewModel.uiState.collectAsState()
@@ -67,8 +69,7 @@ fun PromptPanel(
 
 
     AnimatedVisibility(
-//        modifier = modifier,
-        visible = uiState.value.isPromptPanelVisible,
+        visible = isVisibleOverride ?: uiState.value.isPromptPanelVisible,
         enter = fadeIn(tween(settings.value.animationSpeedForLayer(1))),
         exit = shrinkVertically(
             tween(
@@ -82,7 +83,7 @@ fun PromptPanel(
     ) {
         val displayState = viewModel.jsDialogDisplayState.value ?: return@AnimatedVisibility
 
-// LOCK URL TO THE DIALOG: Only evaluated once when displayState appears, never while closing
+        // lock URL to dialog only when displayState appears
         val displayedUrl = remember(displayState) { viewModel.activeTab?.currentURL.orEmpty() }
         var textInput by remember(state) {
             mutableStateOf(if (state is JsPrompt) state.defaultValue else "")
@@ -95,7 +96,7 @@ fun PromptPanel(
                 .padding(horizontal = settings.value.padding.dp)
                 .padding(
                     top = settings.value.padding.dp,
-                    bottom = if (isUrlBarVisible) 0.dp else settings.value.padding.dp
+                    bottom = if (hasContentBelow) 0.dp else settings.value.padding.dp
                 )
         ) {
 

@@ -49,10 +49,13 @@ import marcinlowercase.a.core.data_class.ContextMenuData
 import marcinlowercase.a.core.data_class.CustomPermissionRequest
 import marcinlowercase.a.core.data_class.DownloadItem
 import marcinlowercase.a.core.data_class.DownloadParams
+import marcinlowercase.a.core.data_class.JsAlert
 import marcinlowercase.a.core.data_class.JsChoiceState
 import marcinlowercase.a.core.data_class.JsColorState
+import marcinlowercase.a.core.data_class.JsConfirm
 import marcinlowercase.a.core.data_class.JsDateTimeState
 import marcinlowercase.a.core.data_class.JsDialogState
+import marcinlowercase.a.core.data_class.JsPrompt
 import marcinlowercase.a.core.data_class.LandscapeInputSession
 import marcinlowercase.a.core.data_class.PollData
 import marcinlowercase.a.core.data_class.Profile
@@ -2887,6 +2890,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     //region JS/Complex State
     val jsDialogState = mutableStateOf<JsDialogState?>(null)
     val jsDialogDisplayState = mutableStateOf<JsDialogState?>(null)
+
+    fun dismissJsDialog() {
+        val current = jsDialogState.value ?: return
+        jsDialogState.value = null
+        when (current) {
+            is JsConfirm -> current.onResult(false)
+            is JsPrompt -> current.onResult(null)
+            is JsAlert -> {}
+        }
+    }
 
     val choiceState = mutableStateOf<JsChoiceState?>(null)
     val choiceDisplayState = mutableStateOf<JsChoiceState?>(null)

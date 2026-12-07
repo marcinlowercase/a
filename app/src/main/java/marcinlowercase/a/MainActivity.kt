@@ -1436,8 +1436,6 @@ fun BrowserScreen(
         label = "Bottom Bar Color Animation"
     )
 
-
-
     LaunchedEffect(
         sampleTrigger,
         settings.isEnabledImmersiveWebview,
@@ -2205,8 +2203,7 @@ fun BrowserScreen(
                 isFindInPageVisible = false
             )
         }
-        if (current != ActivePanel.PROMPT && viewModel.jsDialogState.value != null) viewModel.jsDialogState.value =
-            null
+        if (current != ActivePanel.PROMPT && viewModel.jsDialogState.value != null) viewModel.dismissJsDialog()
         if (current != ActivePanel.SETTINGS && uiState.value.isSettingsPanelVisible && !(current == ActivePanel.APPS && viewModel.isSortingButtons.value)) {
             viewModel.updateUI { it.copy(isSettingsPanelVisible = false) }
         }
@@ -2258,7 +2255,7 @@ fun BrowserScreen(
             viewModel.updateUI { it.copy(isFindInPageVisible = false) }
         }
         if (current != ActivePanel.PROMPT && viewModel.jsDialogState.value != null) {
-            viewModel.jsDialogState.value = null
+            viewModel.dismissJsDialog()
         }
         if (current != ActivePanel.SETTINGS &&
             uiState.value.isSettingsPanelVisible &&
@@ -2611,7 +2608,7 @@ fun BrowserScreen(
         LaunchedEffect(viewModel.activeTab?.id, viewModel.activeProfileId.value) {
             viewModel.pendingPermissionRequest.value = null
             viewModel.pendingMediaPermissionRequest.value = null
-            viewModel.jsDialogState.value = null
+            viewModel.dismissJsDialog()
             viewModel.choiceState.value = null
             viewModel.colorState.value = null
             viewModel.dateTimeState.value = null
@@ -3292,7 +3289,7 @@ fun BrowserScreen(
                     if (viewModel.activeTab?.id == id) {
                         viewModel.pendingPermissionRequest.value = null
                         viewModel.pendingMediaPermissionRequest.value = null
-                        viewModel.jsDialogState.value = null
+                        viewModel.dismissJsDialog()
                         viewModel.choiceState.value = null
                         viewModel.colorState.value = null
                         viewModel.dateTimeState.value = null
@@ -4070,7 +4067,7 @@ fun BrowserScreen(
                                                                     }
 
                                                                     if (event.action == MotionEvent.ACTION_DOWN) {
-                                                                        // The user touched the web content
+                                                                        // the user touched the web content
                                                                         if (uiState.value.isUrlBarVisible) {
                                                                             viewModel.updateUI {
                                                                                 it.copy(

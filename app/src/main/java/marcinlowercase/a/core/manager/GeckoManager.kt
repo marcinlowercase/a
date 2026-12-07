@@ -3070,6 +3070,33 @@ class GeckoManager(private val context: Context) {
                 return GeckoResult.fromValue(prompt.dismiss())
             }
 
+            override fun onBeforeUnloadPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.BeforeUnloadPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                return GeckoResult.fromValue(prompt.confirm(AllowOrDeny.ALLOW))
+            }
+
+            override fun onRepostConfirmPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.RepostConfirmPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                if (!browserSettings.value.isEnabledConfirmation) {
+                    return GeckoResult.fromValue(prompt.confirm(AllowOrDeny.ALLOW))
+                }
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                var completed = false
+                onJsConfirm(eventTabId, context.getString(R.string.confirm_repost_data)) { confirmed ->
+                    if (!completed) {
+                        completed = true
+                        result.complete(
+                            prompt.confirm(if (confirmed) AllowOrDeny.ALLOW else AllowOrDeny.DENY)
+                        )
+                    }
+                }
+                return result
+            }
+
             override fun onButtonPrompt(
                 session: GeckoSession,
                 prompt: GeckoSession.PromptDelegate.ButtonPrompt
@@ -3077,17 +3104,20 @@ class GeckoManager(private val context: Context) {
                 val message = prompt.message ?: ""
 
                 val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                var completed = false
 
                 onJsConfirm(eventTabId, message) { confirmed ->
-                    val buttonType = if (confirmed)
-                        GeckoSession.PromptDelegate.ButtonPrompt.Type.POSITIVE
-                    else
-                        GeckoSession.PromptDelegate.ButtonPrompt.Type.NEGATIVE
-                    result.complete(prompt.confirm(buttonType))
+                    if (!completed) {
+                        completed = true
+                        val buttonType = if (confirmed)
+                            GeckoSession.PromptDelegate.ButtonPrompt.Type.POSITIVE
+                        else
+                            GeckoSession.PromptDelegate.ButtonPrompt.Type.NEGATIVE
+                        result.complete(prompt.confirm(buttonType))
+                    }
                 }
 
-                // Return the pending result to GeckoView
-                // Gecko will PAUSE JavaScript execution until this result completes!
+                // return the pending result to GeckoView
                 return result
             }
 
@@ -3100,12 +3130,16 @@ class GeckoManager(private val context: Context) {
                 val defaultValue = prompt.defaultValue ?: ""
 
                 val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                var completed = false
 
                 onJsPrompt(eventTabId, message, defaultValue) { input ->
-                    if (input != null) {
-                        result.complete(prompt.confirm(input))
-                    } else {
-                        result.complete(prompt.dismiss())
+                    if (!completed) {
+                        completed = true
+                        if (input != null) {
+                            result.complete(prompt.confirm(input))
+                        } else {
+                            result.complete(prompt.dismiss())
+                        }
                     }
                 }
 

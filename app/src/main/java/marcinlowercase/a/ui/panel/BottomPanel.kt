@@ -2453,6 +2453,7 @@ fun BottomPanel(
 
                         val isConfirmRightVisible = viewModel.confirmationState.value != null
                         val isContextRightVisible = viewModel.contextMenuData.value != null
+                        val isPromptRightVisible = uiState.value.isPromptPanelVisible
                         val isPermissionRightVisible = uiState.value.isPermissionPanelVisible
                         val isMediaRightVisible = uiState.value.isUrlBarVisible &&
                             !uiState.value.isFocusOnTextField &&
@@ -2466,6 +2467,7 @@ fun BottomPanel(
                         val isTextEditRightVisible = isTextEditVisible
                         val anyRightPanelVisible = isConfirmRightVisible ||
                             isContextRightVisible ||
+                            isPromptRightVisible ||
                             isPermissionRightVisible ||
                             isMediaRightVisible ||
                             isTabsRightVisible ||
@@ -2477,6 +2479,7 @@ fun BottomPanel(
 
                         var heldConfirmRight by remember { mutableStateOf(isConfirmRightVisible) }
                         var heldContextRight by remember { mutableStateOf(isContextRightVisible) }
+                        var heldPromptRight by remember { mutableStateOf(isPromptRightVisible) }
                         var heldPermissionRight by remember { mutableStateOf(isPermissionRightVisible) }
                         var heldMediaRight by remember { mutableStateOf(isMediaRightVisible) }
                         var heldTabsRight by remember { mutableStateOf(isTabsRightVisible) }
@@ -2490,6 +2493,7 @@ fun BottomPanel(
                             if (anyRightPanelVisible) {
                                 heldConfirmRight = isConfirmRightVisible
                                 heldContextRight = isContextRightVisible
+                                heldPromptRight = isPromptRightVisible
                                 heldPermissionRight = isPermissionRightVisible
                                 heldMediaRight = isMediaRightVisible
                                 heldTabsRight = isTabsRightVisible
@@ -2740,6 +2744,14 @@ fun BottomPanel(
                                             ContextMenuPanel(
                                                 onDownload = onDownload,
                                                 isVisibleOverride = heldContextRight
+                                            )
+                                            PromptPanel(
+                                                geckoViewRef = geckoViewRef,
+                                                isUrlBarVisible = uiState.value.isUrlBarVisible,
+                                                state = state,
+                                                onDismiss = onDismiss,
+                                                hasContentBelow = heldPermissionRight || heldMediaRight || heldTabsRight || heldTextEditRight,
+                                                isVisibleOverride = heldPromptRight
                                             )
                                             PermissionPanel(
                                                 isUrlBarVisible = uiState.value.isUrlBarVisible,

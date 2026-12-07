@@ -155,6 +155,8 @@
     <string name="confirm_push">overwrite cloud data with local ?</string>
     <string name="confirm_disable_confirmation">disable all confirmation popup ?</string>
     <string name="confirm_exit_build_mode">exit build mode ?</string>
+    <string name="confirm_leave_site">leave this page? changes may not be saved.</string>
+    <string name="confirm_repost_data">reload and resend form data?</string>
 
 
 
