@@ -18,7 +18,8 @@ import marcinlowercase.a.ui.viewmodel.LocalBrowserViewModel
 
 @Composable
 fun LoadingIndicator(
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isVisibleOverride: Boolean? = null,
 ) {
 
     val viewModel = LocalBrowserViewModel.current
@@ -26,9 +27,9 @@ fun LoadingIndicator(
     val settings = viewModel.browserSettings.collectAsState()
 
 
-    // Animate the appearance and disappearance of the overlay.
+    // animate the appearance and disappearance of the overlay
     AnimatedVisibility(
-        visible = uiState.value.isLoading && !viewModel.isStandaloneMode.value,
+        visible = isVisibleOverride ?: (uiState.value.isLoading && !viewModel.isStandaloneMode.value),
         modifier = modifier,
         enter = expandVertically(tween(settings.value.animationSpeedForLayer(1))),
         exit = shrinkVertically(tween(settings.value.animationSpeedForLayer(1))) +

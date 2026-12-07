@@ -2441,6 +2441,14 @@ fun BottomPanel(
                             }
                         }
 
+                        val hasUrlHalfPanelVisible = (uiState.value.isUrlBarVisible && !viewModel.isStandaloneMode.value) ||
+                            uiState.value.isNavPanelVisible ||
+                            uiState.value.isDownloadPanelVisible ||
+                            ((uiState.value.isSettingsPanelVisible || isFirstModeLoad) && isLandscapeSettingsSubView) ||
+                            uiState.value.isSyncPanelVisible ||
+                            uiState.value.isAppsPanelVisible ||
+                            viewModel.descriptionContent.value.isNotEmpty()
+
                         val isConfirmRightVisible = viewModel.confirmationState.value != null
                         val isContextRightVisible = viewModel.contextMenuData.value != null
                         val isPermissionRightVisible = uiState.value.isPermissionPanelVisible
@@ -2461,12 +2469,17 @@ fun BottomPanel(
                             isTabsRightVisible ||
                             isTextEditRightVisible
 
+                        val shouldShowLoading = uiState.value.isLoading && !viewModel.isStandaloneMode.value
+                        val showLoadingInUrlHalf = shouldShowLoading && hasUrlHalfPanelVisible
+                        val showLoadingInTabsHalf = shouldShowLoading && !hasUrlHalfPanelVisible && anyRightPanelVisible
+
                         var heldConfirmRight by remember { mutableStateOf(isConfirmRightVisible) }
                         var heldContextRight by remember { mutableStateOf(isContextRightVisible) }
                         var heldPermissionRight by remember { mutableStateOf(isPermissionRightVisible) }
                         var heldMediaRight by remember { mutableStateOf(isMediaRightVisible) }
                         var heldTabsRight by remember { mutableStateOf(isTabsRightVisible) }
                         var heldTextEditRight by remember { mutableStateOf(isTextEditRightVisible) }
+                        var heldLoadingInTabsHalf by remember { mutableStateOf(showLoadingInTabsHalf) }
                         var effectiveAnyRightPanelVisible by remember { mutableStateOf(anyRightPanelVisible) }
 
                         // preserve last visible panel while sliding out to bottom and avoid double slide on full bar exit
@@ -2479,6 +2492,9 @@ fun BottomPanel(
                                 heldMediaRight = isMediaRightVisible
                                 heldTabsRight = isTabsRightVisible
                                 heldTextEditRight = isTextEditRightVisible
+                                heldLoadingInTabsHalf = showLoadingInTabsHalf
+                            } else {
+                                heldLoadingInTabsHalf = false
                             }
                         }
 
@@ -2586,7 +2602,7 @@ fun BottomPanel(
                                             }
                                         }
                                 ) {
-                                    LoadingIndicator()
+                                    LoadingIndicator(isVisibleOverride = showLoadingInUrlHalf)
                                     DescriptionPanel()
                                     NavigationPanel(activeSession = activeSession)
                                     DownloadPanel(
@@ -2717,6 +2733,7 @@ fun BottomPanel(
                                                 .clip(RoundedCornerShape(settings.value.cornerRadiusForLayer(1).dp))
                                                 .background(MaterialTheme.colorScheme.surfaceContainer)
                                         ) {
+                                            LoadingIndicator(isVisibleOverride = heldLoadingInTabsHalf)
                                             ConfirmationPanel(isVisibleOverride = heldConfirmRight)
                                             ContextMenuPanel(
                                                 onDownload = onDownload,
