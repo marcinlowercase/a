@@ -26,6 +26,8 @@ class TabManager(private val context: Context) {
         private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val pendingStateWrites = ConcurrentHashMap<Long, String>()
         private val stateFileLock = Any()
+        private val pendingRecentlyClosedWrites = ConcurrentHashMap<String, String>()
+        private val recentlyClosedLock = Any()
     }
 
     private val prefs = context.getSharedPreferences("BrowserTabs", Context.MODE_PRIVATE)
@@ -36,10 +38,19 @@ class TabManager(private val context: Context) {
             if (!exists()) mkdirs()
         }
     }
+    private val recentlyClosedDir: File by lazy {
+        File(context.filesDir, "recently_closed_tabs").apply {
+            if (!exists()) mkdirs()
+        }
+    }
 
     private fun getTabsKey(profileId: String) = "tabs_list_json_$profileId"
     private fun getActiveTabIndexKey(profileId: String) = "active_tab_index_$profileId"
     private fun getStateFile(tabId: Long): File = File(tabStatesDir, "$tabId.state")
+    private fun getRecentlyClosedFile(profileId: String): File {
+        val safeId = profileId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        return File(recentlyClosedDir, "$safeId.json")
+    }
 
     fun getActiveTabIndex(profileId: String): Int = prefs.getInt(getActiveTabIndexKey(profileId), 0)
 
@@ -158,6 +169,96 @@ class TabManager(private val context: Context) {
         }
     }
 
+    private fun writeRecentlyClosedFileAtomically(profileId: String, jsonString: String) {
+        synchronized(recentlyClosedLock) {
+            val target = getRecentlyClosedFile(profileId)
+            val temp = File(recentlyClosedDir, "${target.name}.tmp")
+            temp.writeText(jsonString)
+            if (!temp.renameTo(target)) {
+                target.writeText(jsonString)
+                temp.delete()
+            }
+        }
+    }
+
+    fun saveRecentlyClosedTabsAsync(profileId: String, tabs: List<Tab>) {
+        if (tabs.isEmpty()) {
+            clearRecentlyClosedTabs(profileId)
+            return
+        }
+        val encoded = json.encodeToString(tabs)
+        pendingRecentlyClosedWrites[profileId] = encoded
+        ioScope.launch {
+            try {
+                writeRecentlyClosedFileAtomically(profileId, encoded)
+            } catch (_: Exception) {
+            } finally {
+                pendingRecentlyClosedWrites.remove(profileId, encoded)
+            }
+        }
+    }
+
+    fun saveRecentlyClosedTabsSync(profileId: String, tabs: List<Tab>) {
+        if (tabs.isEmpty()) {
+            pendingRecentlyClosedWrites.remove(profileId)
+            synchronized(recentlyClosedLock) {
+                try {
+                    val target = getRecentlyClosedFile(profileId)
+                    target.delete()
+                    File(recentlyClosedDir, "${target.name}.tmp").delete()
+                } catch (_: Exception) {
+                }
+            }
+            return
+        }
+        val encoded = json.encodeToString(tabs)
+        pendingRecentlyClosedWrites[profileId] = encoded
+        try {
+            writeRecentlyClosedFileAtomically(profileId, encoded)
+        } catch (_: Exception) {
+        } finally {
+            pendingRecentlyClosedWrites.remove(profileId, encoded)
+        }
+    }
+
+    fun loadRecentlyClosedTabs(profileId: String): MutableList<Tab> {
+        val raw = pendingRecentlyClosedWrites[profileId] ?: synchronized(recentlyClosedLock) {
+            try {
+                val file = getRecentlyClosedFile(profileId)
+                if (file.exists()) file.readText() else null
+            } catch (_: Exception) {
+                null
+            }
+        }
+        if (raw.isNullOrBlank()) return mutableListOf()
+        return try {
+            json.decodeFromString<MutableList<Tab>>(raw)
+        } catch (_: Exception) {
+            mutableListOf()
+        }
+    }
+
+    fun clearRecentlyClosedTabs(profileId: String) {
+        pendingRecentlyClosedWrites.remove(profileId)
+        ioScope.launch {
+            synchronized(recentlyClosedLock) {
+                try {
+                    val target = getRecentlyClosedFile(profileId)
+                    target.delete()
+                    File(recentlyClosedDir, "${target.name}.tmp").delete()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    fun clearOpenTabs(profileId: String) {
+        prefs.edit(commit = true) {
+            remove(getTabsKey(profileId))
+            remove(getActiveTabIndexKey(profileId))
+        }
+    }
+
     fun clearAllTabs(profileId: String) {
         val jsonString = prefs.getString(getTabsKey(profileId), null)
         if (jsonString != null) {
@@ -167,6 +268,8 @@ class TabManager(private val context: Context) {
             } catch (_: Exception) {
             }
         }
+        loadRecentlyClosedTabs(profileId).forEach { deleteTabState(it.id) }
+        clearRecentlyClosedTabs(profileId)
         prefs.edit {
             remove(getTabsKey(profileId))
             remove(getActiveTabIndexKey(profileId))

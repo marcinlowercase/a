@@ -1741,14 +1741,10 @@ fun BrowserScreen(
         }
     }
     val closeAllTabs = {
-        viewModel.tabs.clear()
-
-        // clear the persisted list in SharedPreferences
-        viewModel.tabManager.clearAllTabs(viewModel.activeProfileId.value)
-
-        // close the application
-        activity.finishAndRemoveTask()
-        exitProcess(0)
+        viewModel.closeAllTabsAndExit {
+            activity.finishAndRemoveTask()
+            exitProcess(0)
+        }
     }
     val handleClearInspectedTabData = {
         confirmationPopup(
