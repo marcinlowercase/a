@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import marcinlowercase.a.R
@@ -127,6 +128,7 @@ fun BackSquare(
     val keyboardBottomLine = remember { mutableFloatStateOf(0f) }
 
     var isDragging by remember { mutableStateOf(false) }
+    var hasTempKeyboardPosition by remember { mutableStateOf(false) }
 
     val layoutDirection = LocalLayoutDirection.current
     val currentWebViewStartPadPx by rememberUpdatedState(
@@ -148,58 +150,78 @@ fun BackSquare(
     var cursorMouseDownTime by remember { mutableLongStateOf(0L) }
 
     val context = LocalContext.current
-    LaunchedEffect(uiState.value.isBottomPanelVisible, containerSize) {
-        if (!((imeInsets.calculateBottomPadding().value > 0) && isBubbleMode(context as Activity))) {
-            val containerWidth = containerSize.width.toFloat()
-            val containerHeight = containerSize.height.toFloat()
-            if (containerWidth <= 0f || containerHeight <= 0f) return@LaunchedEffect
+    val currentContainerSize by rememberUpdatedState(containerSize)
+    val currentIsKeyboardVisible by rememberUpdatedState(isKeyboardVisible)
+    val currentKeyboardHeight by rememberUpdatedState(keyboardHeight)
+    val currentBackSquarePaddingValue by rememberUpdatedState(backSquarePaddingValue)
+    val currentSizePx by rememberUpdatedState(backsquareSizePx)
+    val currentPadPx by rememberUpdatedState(paddingPx)
+    val currentSettings by rememberUpdatedState(settings.value)
 
-            val curSizePx = with(density) { settings.value.heightForLayer(1).dp.toPx() }
-            val curPadPx = with(density) { settings.value.padding.dp.toPx() }
-
-            val curVisibleWidth = (containerWidth - curSizePx - (curPadPx * 2)).coerceAtLeast(0f)
-            val curVisibleHeight = (containerHeight - curSizePx - (curPadPx * 2)).coerceAtLeast(0f)
-
-            val targetX = curVisibleWidth * settings.value.backSquareX + curPadPx
-            val targetY = curVisibleHeight * settings.value.backSquareY + curPadPx
-
-            if (!hasSizedBackSquare) {
-                hasSizedBackSquare = true
-                backSquareOffsetX.snapTo(targetX)
-                backSquareOffsetY.snapTo(targetY)
-            } else {
-                backSquareOffsetX.animateTo(targetX)
-                backSquareOffsetY.animateTo(targetY)
-            }
+    LaunchedEffect(
+        containerSize,
+        isKeyboardVisible,
+        keyboardHeight.value,
+        settings.value.backSquareX,
+        settings.value.backSquareY,
+        settings.value.heightForLayer(1),
+        settings.value.padding,
+        uiState.value.isBottomPanelVisible,
+        isDragging
+    ) {
+        if (!isKeyboardVisible) {
+            hasTempKeyboardPosition = false
         }
-    }
-
-    LaunchedEffect(isKeyboardVisible, keyboardHeight.value, settings.value.backSquareY, containerSize) {
         if (isDragging) return@LaunchedEffect
+        val containerWidth = containerSize.width.toFloat()
         val containerHeight = containerSize.height.toFloat()
-        if (containerHeight <= 0f) return@LaunchedEffect
+        if (containerWidth <= 0f || containerHeight <= 0f) return@LaunchedEffect
 
         val curSizePx = with(density) { settings.value.heightForLayer(1).dp.toPx() }
         val curPadPx = with(density) { settings.value.padding.dp.toPx() }
+        val curVisibleWidth = (containerWidth - curSizePx - (curPadPx * 2)).coerceAtLeast(0f)
         val curVisibleHeight = (containerHeight - curSizePx - (curPadPx * 2)).coerceAtLeast(0f)
-        val settingY = curVisibleHeight * settings.value.backSquareY + curPadPx
+        val maxX = (containerWidth - curSizePx - curPadPx).coerceAtLeast(curPadPx)
+        val maxY = (containerHeight - curSizePx - curPadPx).coerceAtLeast(curPadPx)
+
+        val settingX = (curVisibleWidth * settings.value.backSquareX + curPadPx).coerceIn(curPadPx, maxX)
+        val settingY = (curVisibleHeight * settings.value.backSquareY + curPadPx).coerceIn(curPadPx, maxY)
+
         val keyboardHeightPx = with(density) { keyboardHeight.toPx() }
         val containerBottomPadPx = with(density) { backSquarePaddingValue.calculateBottomPadding().toPx() }
         val imeOverlapPx = (keyboardHeightPx - containerBottomPadPx).coerceAtLeast(0f)
+        val bottomLimit = (containerHeight - imeOverlapPx - curSizePx - curPadPx).coerceIn(curPadPx, maxY)
+        keyboardBottomLine.floatValue = bottomLimit
 
-        val bottomY = curVisibleHeight - imeOverlapPx + curPadPx
+        if (!hasSizedBackSquare) {
+            hasSizedBackSquare = true
+            val initialY = if (isKeyboardVisible) minOf(settingY, bottomLimit) else settingY
+            backSquareOffsetX.snapTo(settingX)
+            backSquareOffsetY.snapTo(initialY)
+            return@LaunchedEffect
+        }
 
-        if (isKeyboardVisible) {
-            keyboardBottomLine.floatValue =
-                containerHeight - imeOverlapPx - curSizePx - curPadPx
-            if (settingY > keyboardBottomLine.floatValue) {
-                backSquareOffsetY.animateTo(
-                    if (isBubbleMode(context as Activity)) bottomY else keyboardBottomLine.floatValue,
-                    spring()
-                )
+        if (isKeyboardVisible && hasTempKeyboardPosition) {
+            if (backSquareOffsetY.value > bottomLimit + 1f) {
+                backSquareOffsetY.animateTo(bottomLimit, spring())
             }
-        } else if (hasSizedBackSquare && kotlin.math.abs(backSquareOffsetY.value - settingY) > 1f) {
-            backSquareOffsetY.animateTo(settingY, spring())
+            return@LaunchedEffect
+        }
+
+        val targetX = settingX
+        val targetY = if (isKeyboardVisible) minOf(settingY, bottomLimit) else settingY
+
+        coroutineScope {
+            launch {
+                if (kotlin.math.abs(backSquareOffsetX.value - targetX) > 1f) {
+                    backSquareOffsetX.animateTo(targetX, spring())
+                }
+            }
+            launch {
+                if (kotlin.math.abs(backSquareOffsetY.value - targetY) > 1f) {
+                    backSquareOffsetY.animateTo(targetY, spring())
+                }
+            }
         }
     }
 
@@ -243,6 +265,7 @@ fun BackSquare(
                                 squareAlpha.animateTo(1f)
                             }
 
+                            var snapLaunched = false
                             val longPressJob = coroutineScope.launch {
                                 delay(viewConfiguration.longPressTimeoutMillis.milliseconds)
                                 hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -254,7 +277,7 @@ fun BackSquare(
                                 val minCursorY = currentWebViewTopPadPx
                                 val maxCursorY = currentWebViewTopPadPx + viewModel.screenSize.value.height.toFloat()
                                 val initialCursorX =
-                                    (currentBackSquareStartPadPx + backSquareOffsetX.value + settings.value.padding + down.position.x)
+                                    (currentBackSquareStartPadPx + backSquareOffsetX.value + currentSettings.padding + down.position.x)
                                         .coerceIn(minCursorX, maxCursorX)
                                 val initialCursorY =
                                     (((viewModel.screenSize.value.height - cutoutTop.toPx()) / 2) -
@@ -280,9 +303,9 @@ fun BackSquare(
                                     drag(drag.id) { change ->
                                         change.consume()
                                         val changeSpaceX =
-                                            (change.position.x - change.previousPosition.x) * settings.value.cursorTrackingSpeed
+                                            (change.position.x - change.previousPosition.x) * currentSettings.cursorTrackingSpeed
                                         val changeSpaceY =
-                                            (change.position.y - change.previousPosition.y) * settings.value.cursorTrackingSpeed
+                                            (change.position.y - change.previousPosition.y) * currentSettings.cursorTrackingSpeed
 
                                         val minCursorX = currentWebViewStartPadPx
                                         val maxCursorX = currentWebViewStartPadPx + viewModel.screenSize.value.width.toFloat()
@@ -360,98 +383,102 @@ fun BackSquare(
                                 }
 
                                 coroutineScope.launch {
-                                    squareAlpha.animateTo(settings.value.backSquareIdleOpacity)
+                                    squareAlpha.animateTo(currentSettings.backSquareIdleOpacity)
                                 }
                             } else {
-                                // --- TAP OR SHORT-DRAG PATH ---
+                                // tap or short-drag path
                                 if (drag != null) {
-                                    // SHORT-DRAG
+                                    var latestX = backSquareOffsetX.value
+                                    var latestY = backSquareOffsetY.value
+                                    isDragging = true
                                     drag(drag.id) { change ->
-                                        isDragging = true
-
                                         change.consume()
-                                        val newX =
-                                            backSquareOffsetX.value + change.position.x - change.previousPosition.x
-                                        val newY =
-                                            backSquareOffsetY.value + change.position.y - change.previousPosition.y
-
-
-//                                        val newY = if (imeInsets.calculateBottomPadding().value > 0 && keyboardBottomLine.floatValue < fingerY) keyboardBottomLine.value else fingerY
+                                        latestX += change.position.x - change.previousPosition.x
+                                        latestY += change.position.y - change.previousPosition.y
+                                        val snapX = latestX
+                                        val snapY = latestY
                                         coroutineScope.launch {
-                                            backSquareOffsetX.snapTo(newX)
-                                            backSquareOffsetY.snapTo(newY)
+                                            backSquareOffsetX.snapTo(snapX)
+                                            backSquareOffsetY.snapTo(snapY)
                                         }
                                     }
 
-                                    // snap logic across all four edges
-                                    val currentScreenWidth = containerSize.width.toFloat()
-                                    val currentScreenHeight = containerSize.height.toFloat()
-                                    val maxX = (currentScreenWidth - backsquareSizePx - paddingPx).coerceAtLeast(paddingPx)
-                                    val maxY = (currentScreenHeight - backsquareSizePx - paddingPx).coerceAtLeast(paddingPx)
-                                    val bottomLimit = if (imeInsets.calculateBottomPadding().value > 0) {
-                                        keyboardBottomLine.floatValue.coerceIn(paddingPx, maxY)
-                                    } else {
-                                        maxY
-                                    }
-
-                                    val distLeft = kotlin.math.abs(backSquareOffsetX.value - paddingPx)
-                                    val distRight = kotlin.math.abs(maxX - backSquareOffsetX.value)
-                                    val minHorizontalDist = minOf(distLeft, distRight)
-
-                                    val distTop = kotlin.math.abs(backSquareOffsetY.value - paddingPx)
-                                    val distBottom = kotlin.math.abs(bottomLimit - backSquareOffsetY.value)
-                                    val minVerticalDist = minOf(distTop, distBottom)
-
-                                    val isSnapLeftRight = minHorizontalDist < minVerticalDist
-
-                                    val targetX = if (isSnapLeftRight) {
-                                        if (distLeft <= distRight) paddingPx else maxX
-                                    } else {
-                                        backSquareOffsetX.value.coerceIn(paddingPx, maxX)
-                                    }
-
-                                    val targetY = if (isSnapLeftRight) {
-                                        backSquareOffsetY.value.coerceIn(paddingPx, bottomLimit)
-                                    } else {
-                                        if (distTop <= distBottom) paddingPx else bottomLimit
-                                    }
-
-                                    val currentVisibleWidth = (currentScreenWidth - backsquareSizePx - (paddingPx * 2)).coerceAtLeast(1f)
-                                    val currentVisibleHeight = (currentScreenHeight - backsquareSizePx - (paddingPx * 2)).coerceAtLeast(1f)
-                                    val xPercentage = ((targetX - paddingPx) / currentVisibleWidth).coerceIn(0f, 1f)
-                                    val yPercentage = if (!isSnapLeftRight && imeInsets.calculateBottomPadding().value > 0 && distBottom < distTop) {
-                                        1f
-                                    } else {
-                                        ((targetY - paddingPx) / currentVisibleHeight).coerceIn(0f, 1f)
-                                    }
-
-                                    coroutineScope.launch {
-                                        // animate snap in
-                                        launch {
-                                            backSquareOffsetX.animateTo(targetX, spring())
+                                    // snap logic across all four edges using live size and keyboard state
+                                    val curWidth = currentContainerSize.width.toFloat()
+                                    val curHeight = currentContainerSize.height.toFloat()
+                                    if (curWidth > 0f && curHeight > 0f) {
+                                        val sizePx = currentSizePx
+                                        val padPx = currentPadPx
+                                        val maxX = (curWidth - sizePx - padPx).coerceAtLeast(padPx)
+                                        val maxY = (curHeight - sizePx - padPx).coerceAtLeast(padPx)
+                                        val keyboardVisibleNow = currentIsKeyboardVisible
+                                        val keyboardHeightPx = with(density) { currentKeyboardHeight.toPx() }
+                                        val containerBottomPadPx = with(density) {
+                                            currentBackSquarePaddingValue.calculateBottomPadding().toPx()
                                         }
-                                        launch {
-                                            backSquareOffsetY.animateTo(targetY, spring())
-                                        }
-
-                                        if (imeInsets.calculateBottomPadding().value > 0 && isSnapLeftRight) {
-                                            viewModel.updateSettings {
-                                                it.copy(backSquareX = xPercentage)
-                                            }
+                                        val imeOverlapPx = (keyboardHeightPx - containerBottomPadPx).coerceAtLeast(0f)
+                                        val bottomLimit = if (keyboardVisibleNow) {
+                                            (curHeight - imeOverlapPx - sizePx - padPx).coerceIn(padPx, maxY)
                                         } else {
-                                            viewModel.updateSettings {
-                                                it.copy(
-                                                    backSquareX = xPercentage,
-                                                    backSquareY = yPercentage
-                                                )
-                                            }
+                                            maxY
                                         }
-                                        // fade out after snap
-                                        hideBackSquare(false)
+
+                                        val distLeft = kotlin.math.abs(latestX - padPx)
+                                        val distRight = kotlin.math.abs(maxX - latestX)
+                                        val minHorizontalDist = minOf(distLeft, distRight)
+
+                                        val distTop = kotlin.math.abs(latestY - padPx)
+                                        val distBottom = kotlin.math.abs(bottomLimit - latestY)
+                                        val minVerticalDist = minOf(distTop, distBottom)
+
+                                        val isSnapLeftRight = minHorizontalDist < minVerticalDist
+
+                                        val targetX = if (isSnapLeftRight) {
+                                            if (distLeft <= distRight) padPx else maxX
+                                        } else {
+                                            latestX.coerceIn(padPx, maxX)
+                                        }
+
+                                        val targetY = if (isSnapLeftRight) {
+                                            latestY.coerceIn(padPx, bottomLimit)
+                                        } else {
+                                            if (distTop <= distBottom) padPx else bottomLimit
+                                        }
+
+                                        val curVisibleWidth = (curWidth - sizePx - (padPx * 2)).coerceAtLeast(1f)
+                                        val curVisibleHeight = (curHeight - sizePx - (padPx * 2)).coerceAtLeast(1f)
+                                        val xPercentage = ((targetX - padPx) / curVisibleWidth).coerceIn(0f, 1f)
+                                        val yPercentage = ((targetY - padPx) / curVisibleHeight).coerceIn(0f, 1f)
+
+                                        snapLaunched = true
+                                        coroutineScope.launch {
+                                            try {
+                                                if (keyboardVisibleNow) {
+                                                    // temporary move while keyboard is visible; do not save
+                                                    hasTempKeyboardPosition = true
+                                                } else {
+                                                    hasTempKeyboardPosition = false
+                                                    viewModel.updateSettings {
+                                                        it.copy(
+                                                            backSquareX = xPercentage,
+                                                            backSquareY = yPercentage
+                                                        )
+                                                    }
+                                                }
+                                                coroutineScope {
+                                                    launch { backSquareOffsetX.animateTo(targetX, spring()) }
+                                                    launch { backSquareOffsetY.animateTo(targetY, spring()) }
+                                                }
+                                            } finally {
+                                                isDragging = false
+                                            }
+                                            hideBackSquare(false)
+                                        }
+                                    } else {
                                         isDragging = false
                                     }
                                 } else {
-                                    // TAP
+                                    // tap
                                     if (longPressJob.isActive) {
                                         longPressJob.cancel()
                                         coroutineScope.launch {
@@ -469,6 +496,9 @@ fun BackSquare(
                                 }
                             }
                             } finally {
+                                if (!snapLaunched) {
+                                    isDragging = false
+                                }
                                 if (longPressJob.isActive) {
                                     longPressJob.cancel()
                                 }
