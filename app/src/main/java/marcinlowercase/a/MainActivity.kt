@@ -103,6 +103,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -1079,7 +1080,7 @@ fun BrowserScreen(
     val cutoutLeft = cutoutPaddingValues.calculateLeftPadding(LocalLayoutDirection.current)
     val cutoutRight = cutoutPaddingValues.calculateRightPadding(LocalLayoutDirection.current)
 
-    val paddingAnimationSpec = if (isPipMode || isKeyboardVisible) {
+    val paddingAnimationSpec = if (isPipMode) {
         snap()
     } else {
         spring(visibilityThreshold = Dp.VisibilityThreshold)
@@ -1144,12 +1145,10 @@ fun BrowserScreen(
         webViewBottomPaddingRegular
     }
 
-    val targetWebViewBottomPadding = when {
-        uiState.value.isSettingCornerRadius || isPipMode -> 0.dp
-
-        // when typing inside GeckoView, remove the nav bar padding so webview sticks to the keyboard
-        isKeyboardVisible && !uiState.value.isFocusOnTextField && uiState.value.appState != AppState.BUILD -> 0.dp
-        else -> webViewBottomPaddingNormalScreen
+    val targetWebViewBottomPadding = if (uiState.value.isSettingCornerRadius || isPipMode) {
+        0.dp
+    } else {
+        webViewBottomPaddingNormalScreen
     }
 
     val webViewBottomPadding by animateDpAsState(
@@ -3919,6 +3918,32 @@ fun BrowserScreen(
                         }
                 ) {
 
+                    var imeAnimPhase by remember { mutableIntStateOf(0) }
+                    LaunchedEffect(imeAnimPhase) {
+                        if (imeAnimPhase != 0) {
+                            delay(600.milliseconds)
+                            imeAnimPhase = 0
+                        }
+                    }
+
+                    val imeExcessBottom = if (viewModel.isApplyImePaddingToWebView.value && uiState.value.appState != AppState.BUILD) {
+                        (keyboardHeight - webViewBottomPadding).coerceAtLeast(0.dp)
+                    } else {
+                        0.dp
+                    }
+                    val imeExcessBottomPx = with(density) { imeExcessBottom.roundToPx() }
+                    val effectiveBottomCornerRadius = if (
+                        viewModel.isApplyImePaddingToWebView.value &&
+                        uiState.value.appState != AppState.BUILD &&
+                        !uiState.value.isFocusOnTextField &&
+                        animatedBottomCornerRadius > 0.dp
+                    ) {
+                        val cornerFraction = (imeExcessBottom / animatedBottomCornerRadius).coerceIn(0f, 1f)
+                        animatedBottomCornerRadius * (1f - cornerFraction)
+                    } else {
+                        animatedBottomCornerRadius
+                    }
+
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -3940,24 +3965,13 @@ fun BrowserScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .weight(1f)
-                                        .run {
-                                            if (viewModel.isApplyImePaddingToWebView.value && uiState.value.appState != AppState.BUILD) {
-                                                this.windowInsetsPadding(WindowInsets.ime)
-                                            } else {
-                                                this
-                                            }
-                                        }
-//                                        .clip(
-//                                            RoundedCornerShape(
-//                                                animatedCornerRadius
-//                                            )
-//                                        )
+                                        .padding(bottom = imeExcessBottom)
                                         .clip(
                                             RoundedCornerShape(
                                                 topStart = animatedTopCornerRadius,
                                                 topEnd = animatedTopCornerRadius,
-                                                bottomEnd = if (isKeyboardVisible && !uiState.value.isFocusOnTextField) 0.dp else animatedBottomCornerRadius,
-                                                bottomStart = if (isKeyboardVisible && !uiState.value.isFocusOnTextField) 0.dp else animatedBottomCornerRadius
+                                                bottomEnd = effectiveBottomCornerRadius,
+                                                bottomStart = effectiveBottomCornerRadius
                                             )
                                         )
                                         .onSizeChanged { newSize ->
@@ -4002,6 +4016,27 @@ fun BrowserScreen(
                                                 ) {
                                                     AndroidView(
                                                         modifier = Modifier
+                                                            .layout { measurable, constraints ->
+                                                                // freeze SurfaceView height during IME animation so Gecko only resizes once
+                                                                val shouldFreeze = imeAnimPhase != 0 &&
+                                                                    viewModel.isApplyImePaddingToWebView.value &&
+                                                                    uiState.value.appState != AppState.BUILD
+                                                                val targetHeight = if (shouldFreeze) {
+                                                                    (constraints.maxHeight + imeExcessBottomPx)
+                                                                        .coerceAtLeast(constraints.maxHeight)
+                                                                } else {
+                                                                    constraints.maxHeight
+                                                                }
+                                                                val placeable = measurable.measure(
+                                                                    constraints.copy(
+                                                                        minHeight = targetHeight,
+                                                                        maxHeight = targetHeight
+                                                                    )
+                                                                )
+                                                                layout(constraints.maxWidth, constraints.maxHeight) {
+                                                                    placeable.place(0, 0)
+                                                                }
+                                                            }
                                                             .fillMaxSize()
                                                             .focusProperties { canFocus = false },
                                                         factory = { context ->
@@ -4017,6 +4052,9 @@ fun BrowserScreen(
                                                                         ViewGroup.LayoutParams.MATCH_PARENT
                                                                     )
                                                                 isSaveEnabled = false
+                                                                onImeAnimationStateChanged = { phase ->
+                                                                    imeAnimPhase = phase
+                                                                }
                                                                 shouldKeepSessionActive = {
                                                                     settingsState.value.isEnabledBackgroundPlayback &&
                                                                         session?.let { s ->
@@ -4090,6 +4128,9 @@ fun BrowserScreen(
                                                                 geckoView.setSession(activeSession)
                                                                 activeSession.setActive(true)
                                                                 geckoView.wakeCompositor()
+                                                            }
+                                                            geckoView.onImeAnimationStateChanged = { phase ->
+                                                                imeAnimPhase = phase
                                                             }
                                                             geckoViewRef.value = geckoView
                                                             mainActivity.activeGeckoView = geckoView

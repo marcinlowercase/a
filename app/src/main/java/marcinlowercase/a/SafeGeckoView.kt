@@ -12,6 +12,9 @@ import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsAnimationCompat
+import androidx.core.view.WindowInsetsCompat
 import org.mozilla.geckoview.GeckoView
 import java.util.Collections
 import java.util.WeakHashMap
@@ -20,11 +23,41 @@ class SafeGeckoView(context: Context) : GeckoView(context) {
     var allowInputConnection = true
     private var suppressFocusRequest = false
     var shouldKeepSessionActive: (() -> Boolean)? = null
+    var onImeAnimationStateChanged: ((Int) -> Unit)? = null
+    private var activeImeAnimCount = 0
     private lateinit var observedHolders: MutableSet<SurfaceHolder>
 
     init {
         observedHolders = Collections.newSetFromMap(WeakHashMap())
         attachSurfaceCallbacksRecursive(this)
+
+        ViewCompat.setWindowInsetsAnimationCallback(
+            this,
+            object : WindowInsetsAnimationCompat.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                override fun onPrepare(animation: WindowInsetsAnimationCompat) {
+                    if ((animation.typeMask and WindowInsetsCompat.Type.ime()) != 0) {
+                        val currentIme = ViewCompat.getRootWindowInsets(this@SafeGeckoView)
+                            ?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+                        activeImeAnimCount++
+                        onImeAnimationStateChanged?.invoke(if (currentIme == 0) 1 else 2)
+                    }
+                }
+
+                override fun onProgress(
+                    insets: WindowInsetsCompat,
+                    runningAnimations: MutableList<WindowInsetsAnimationCompat>
+                ): WindowInsetsCompat = insets
+
+                override fun onEnd(animation: WindowInsetsAnimationCompat) {
+                    if ((animation.typeMask and WindowInsetsCompat.Type.ime()) != 0) {
+                        activeImeAnimCount = (activeImeAnimCount - 1).coerceAtLeast(0)
+                        if (activeImeAnimCount == 0) {
+                            onImeAnimationStateChanged?.invoke(0)
+                        }
+                    }
+                }
+            }
+        )
     }
 
     private fun attachSurfaceCallbacksRecursive(view: View) {
@@ -78,6 +111,8 @@ class SafeGeckoView(context: Context) : GeckoView(context) {
     override fun onDetachedFromWindow() {
         val attachedSession = session
         val keepActive = shouldKeepSessionActive?.invoke() == true
+        activeImeAnimCount = 0
+        onImeAnimationStateChanged?.invoke(0)
         super.onDetachedFromWindow()
         if (keepActive && attachedSession != null && attachedSession.isOpen) {
             attachedSession.setActive(true)
