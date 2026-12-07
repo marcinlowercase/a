@@ -1657,7 +1657,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun scheduleSaveTabState(tabId: Long) {
         tabStateSaveJobs[tabId]?.cancel()
         tabStateSaveJobs[tabId] = viewModelScope.launch(Dispatchers.IO) {
-            delay(500.milliseconds)
+            delay(150.milliseconds)
             val stateStr = geckoManager.getSessionStateString(tabId)
             if (stateStr != null) {
                 tabManager.saveTabStateSync(tabId, stateStr)
@@ -1666,8 +1666,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun flushLiveTabStatesToDisk() {
+        saveJob?.cancel()
+        saveJob = null
         tabStateSaveJobs.values.forEach { it.cancel() }
         tabStateSaveJobs.clear()
+        if (!isStandaloneMode.value) {
+            tabManager.saveTabs(activeProfileId.value, tabs.toList(), _activeTabIndex.value)
+        }
         geckoManager.flushStateCacheToDisk()
     }
 

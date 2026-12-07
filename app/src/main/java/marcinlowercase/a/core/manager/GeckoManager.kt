@@ -197,6 +197,7 @@ class GeckoManager(private val context: Context) {
     }
     private val tabManager = TabManager(context)
     private val stateCache = mutableMapOf<Long, GeckoSession.SessionState>()
+    private val pendingRestoreStates = mutableMapOf<GeckoSession, GeckoSession.SessionState>()
 
     private val engineManagedSessionIds = mutableSetOf<Long>()
     private val loadedOrRestoredSessionIds = mutableSetOf<Long>()
@@ -251,10 +252,21 @@ class GeckoManager(private val context: Context) {
         loadedOrRestoredSessionIds.remove(tabId)
     }
 
+    fun flushOpenSessionStates() {
+        sessionPool.values.forEach { session ->
+            if (session.isOpen) {
+                try {
+                    session.flushSessionState()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
     fun flushStateCacheToDisk() {
         val snapshot = stateCache.entries.toList()
         snapshot.forEach { (tabId, state) ->
-            tabManager.saveTabStateAsync(tabId, state.toString())
+            tabManager.saveTabStateSync(tabId, state.toString())
         }
     }
 
@@ -290,6 +302,7 @@ class GeckoManager(private val context: Context) {
         mediaGraceDeadlinesMs.remove(session)
         sessionLatestMediaSession.remove(session)
         sessionTabIdMap.remove(session)
+        pendingRestoreStates.remove(session)
     }
 
     fun isSessionProtectedMedia(session: GeckoSession?): Boolean {
@@ -1242,6 +1255,7 @@ class GeckoManager(private val context: Context) {
         playingMediaSessions.clear()
         mediaGraceDeadlinesMs.clear()
         sessionLatestMediaSession.clear()
+        pendingRestoreStates.clear()
         liveSessionStack.clear()
         loadedOrRestoredSessionIds.clear()
         sessionProfileMap.clear()
@@ -1306,22 +1320,31 @@ class GeckoManager(private val context: Context) {
         val session = GeckoSession(getSessionSettings(tab, isDesktopMode, isEnabledBackgroundPlayback))
         sessionProfileMap[session] = tab.profileId
 
-        // restore state once upon session creation from memory cache, inline state, or per-tab file
+        // defer restoreState until session is open and delegates are attached
         val cachedState = stateCache[tab.id]
         if (cachedState != null) {
-            session.restoreState(cachedState)
+            pendingRestoreStates[session] = cachedState
             loadedOrRestoredSessionIds.add(tab.id)
         } else {
             val rawState = tab.savedState ?: tabManager.loadTabState(tab.id)
             val stateToRestore = rawState?.let { restoreStateFromString(it) }
             if (stateToRestore != null) {
                 stateCache[tab.id] = stateToRestore
-                session.restoreState(stateToRestore)
+                pendingRestoreStates[session] = stateToRestore
                 loadedOrRestoredSessionIds.add(tab.id)
             }
         }
 
         return session
+    }
+
+    fun applyPendingRestore(session: GeckoSession): Boolean {
+        val pendingState = pendingRestoreStates.remove(session) ?: return false
+        if (session.isOpen) {
+            session.restoreState(pendingState)
+            return true
+        }
+        return false
     }
 
     fun getSessionStateString(tabId: Long): String? {

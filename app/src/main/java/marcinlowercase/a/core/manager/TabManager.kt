@@ -25,6 +25,7 @@ class TabManager(private val context: Context) {
     companion object {
         private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val pendingStateWrites = ConcurrentHashMap<Long, String>()
+        private val stateFileLock = Any()
     }
 
     private val prefs = context.getSharedPreferences("BrowserTabs", Context.MODE_PRIVATE)
@@ -42,6 +43,18 @@ class TabManager(private val context: Context) {
 
     fun getActiveTabIndex(profileId: String): Int = prefs.getInt(getActiveTabIndexKey(profileId), 0)
 
+    private fun writeStateFileAtomically(tabId: Long, stateString: String) {
+        synchronized(stateFileLock) {
+            val target = getStateFile(tabId)
+            val temp = File(tabStatesDir, "$tabId.state.tmp")
+            temp.writeText(stateString)
+            if (!temp.renameTo(target)) {
+                target.writeText(stateString)
+                temp.delete()
+            }
+        }
+    }
+
     fun saveTabStateAsync(tabId: Long, stateString: String?) {
         if (stateString.isNullOrBlank()) {
             deleteTabState(tabId)
@@ -50,7 +63,7 @@ class TabManager(private val context: Context) {
         pendingStateWrites[tabId] = stateString
         ioScope.launch {
             try {
-                getStateFile(tabId).writeText(stateString)
+                writeStateFileAtomically(tabId, stateString)
             } catch (_: Exception) {
             } finally {
                 pendingStateWrites.remove(tabId, stateString)
@@ -61,15 +74,18 @@ class TabManager(private val context: Context) {
     fun saveTabStateSync(tabId: Long, stateString: String?) {
         if (stateString.isNullOrBlank()) {
             pendingStateWrites.remove(tabId)
-            try {
-                getStateFile(tabId).delete()
-            } catch (_: Exception) {
+            synchronized(stateFileLock) {
+                try {
+                    getStateFile(tabId).delete()
+                    File(tabStatesDir, "$tabId.state.tmp").delete()
+                } catch (_: Exception) {
+                }
             }
             return
         }
         pendingStateWrites[tabId] = stateString
         try {
-            getStateFile(tabId).writeText(stateString)
+            writeStateFileAtomically(tabId, stateString)
         } catch (_: Exception) {
         } finally {
             pendingStateWrites.remove(tabId, stateString)
@@ -78,20 +94,25 @@ class TabManager(private val context: Context) {
 
     fun loadTabState(tabId: Long): String? {
         pendingStateWrites[tabId]?.let { return it }
-        return try {
-            val file = getStateFile(tabId)
-            if (file.exists()) file.readText() else null
-        } catch (_: Exception) {
-            null
+        return synchronized(stateFileLock) {
+            try {
+                val file = getStateFile(tabId)
+                if (file.exists()) file.readText() else null
+            } catch (_: Exception) {
+                null
+            }
         }
     }
 
     fun deleteTabState(tabId: Long) {
         pendingStateWrites.remove(tabId)
         ioScope.launch {
-            try {
-                getStateFile(tabId).delete()
-            } catch (_: Exception) {
+            synchronized(stateFileLock) {
+                try {
+                    getStateFile(tabId).delete()
+                    File(tabStatesDir, "$tabId.state.tmp").delete()
+                } catch (_: Exception) {
+                }
             }
         }
     }

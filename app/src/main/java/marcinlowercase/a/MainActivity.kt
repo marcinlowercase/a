@@ -930,6 +930,9 @@ class MainActivity : ComponentActivity() {
         val isScreenOn = powerManager?.isInteractive ?: true
         val gm = (application as CustomApplication).geckoManager
         val viewModel: BrowserViewModel by viewModels()
+        if (!viewModel.isStandaloneMode.value) {
+            gm.flushOpenSessionStates()
+        }
         val allowBackground = viewModel.browserSettings.value.isEnabledBackgroundPlayback
 
         if (isCurrentlyFullscreen && allowBackground && isScreenOn && !isFinishing && !isInPictureInPictureMode && !isPipMode) {
@@ -3345,6 +3348,7 @@ fun BrowserScreen(
                 }
             )
 
+            viewModel.geckoManager.applyPendingRestore(activeSession)
             val currentActiveTab = viewModel.activeTab!!
             val shouldLoadInitial = viewModel.geckoManager.shouldLoadInitialUrl(currentActiveTab.id)
             if (!uiState.value.initialLoadDone && initialIntentUrl != null && currentActiveTab.currentURL == initialIntentUrl) {
