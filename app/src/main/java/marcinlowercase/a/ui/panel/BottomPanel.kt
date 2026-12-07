@@ -1629,7 +1629,9 @@ fun BottomPanel(
                                     )
                                 )
                                 .clickable { onSuggestionClick(suggestion) }
-                                .padding(settings.value.padding.dp),
+                                .padding(vertical = settings.value.padding.dp)
+                                .padding(horizontal = settings.value.cornerRadiusForLayer(3).dp)
+                            ,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
