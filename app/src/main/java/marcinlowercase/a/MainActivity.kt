@@ -497,7 +497,6 @@ class MainActivity : ComponentActivity() {
         ) return
         if (!viewModel.isStandaloneMode.value) {
             viewModel.flushLiveTabStatesToDisk()
-            viewModel.tabManager.freezeAllTabs(viewModel.activeProfileId.value)
         }
     }
 
@@ -1939,7 +1938,7 @@ fun BrowserScreen(
         val tab = viewModel.activeTab ?: return activeSession to false
         val poolSession = viewModel.geckoManager.peekSession(tab.id)
         val needsRefresh = poolSession !== activeSession ||
-            (!activeSession.isOpen && !viewModel.geckoManager.isEngineManaged(tab.id))
+            viewModel.geckoManager.isSessionDead(activeSession)
         if (needsRefresh) {
             viewModel.geckoManager.forceKillSession(tab.id)
             viewModel.sessionRefreshTrigger.intValue++
@@ -2885,15 +2884,6 @@ fun BrowserScreen(
         var isAppInForeground by remember { mutableStateOf(true) }
 
         LaunchedEffect(activeSession) {
-            activeSession.setActive(true)
-
-            if (!activeSession.isOpen) {
-                try {
-                    activeSession.open(viewModel.geckoManager.runtime)
-                } catch (_: Exception) {
-
-                }
-            }
             viewModel.geckoManager.setupDelegates(
                 session = activeSession,
 //                tab = viewModel.activeTab!!,
@@ -2955,6 +2945,9 @@ fun BrowserScreen(
                     viewModel.setTabLoading(eventTabId, int < 100)
                 },
                 onLocationChangeFun = { eventTabId, _, url, _, _ ->
+                    if (url != null && !url.startsWith("javascript:")) {
+                        viewModel.geckoManager.flushSessionStateIfOpen(eventTabId)
+                    }
                     if (eventTabId == viewModel.activeTab!!.id
                         && url != null
                         && !url.startsWith("javascript:")
@@ -3007,15 +3000,17 @@ fun BrowserScreen(
                 onNewSessionFunWithId = { id, uri ->
                     viewModel.handleNewSession(id, uri)
                 },
-                onHistoryStateChangeFun = { _, _, _ -> },
+                onHistoryStateChangeFun = { eventTabId, _, _ ->
+                    viewModel.geckoManager.flushSessionStateIfOpen(eventTabId)
+                },
                 onSessionStateChangeFun = { eventTabId, _, _ ->
                     viewModel.scheduleSaveTabState(eventTabId)
                 },
-                onCanGoBackFun = { _, canGoBack ->
-                    viewModel.updateTabById(viewModel.activeTab!!.id) { it.copy(canGoBack = canGoBack) }
+                onCanGoBackFun = { eventTabId, _, canGoBack ->
+                    viewModel.updateTabById(eventTabId) { it.copy(canGoBack = canGoBack) }
                 },
-                onCanGoForwardFun = { _, canGoForward ->
-                    viewModel.updateTabById(viewModel.activeTab!!.id) { it.copy(canGoForward = canGoForward) }
+                onCanGoForwardFun = { eventTabId, _, canGoForward ->
+                    viewModel.updateTabById(eventTabId) { it.copy(canGoForward = canGoForward) }
                 },
                 setPermissionDelegate = { request ->
                     if (request.permissionsToRequest.contains(Manifest.permission.CAMERA) || request.permissionsToRequest.contains(
@@ -3114,6 +3109,7 @@ fun BrowserScreen(
                 },
                 onPageStopFun = { eventTabId, _, _ ->
                     viewModel.setTabLoading(eventTabId, false)
+                    viewModel.geckoManager.flushSessionStateIfOpen(eventTabId)
                     if (eventTabId == viewModel.activeTab?.id) {
                         viewModel.updateUI {
                             it.copy(isFirstLoadPWA = false)
@@ -3348,8 +3344,15 @@ fun BrowserScreen(
                 }
             )
 
-            viewModel.geckoManager.applyPendingRestore(activeSession)
             val currentActiveTab = viewModel.activeTab!!
+            if (!activeSession.isOpen && !viewModel.geckoManager.isEngineManaged(currentActiveTab.id)) {
+                try {
+                    activeSession.open(viewModel.geckoManager.runtime)
+                } catch (_: Exception) {
+                }
+            }
+            activeSession.setActive(true)
+            viewModel.geckoManager.applyPendingRestore(activeSession)
             val shouldLoadInitial = viewModel.geckoManager.shouldLoadInitialUrl(currentActiveTab.id)
             if (!uiState.value.initialLoadDone && initialIntentUrl != null && currentActiveTab.currentURL == initialIntentUrl) {
                 webViewLoad(activeSession, initialIntentUrl, context)
@@ -3384,7 +3387,7 @@ fun BrowserScreen(
                         if (resumeTab != null && (
                                 viewModel.consumeTabNeedsReload(resumeTab.id) ||
                                     resumePoolSession !== currentActiveSession ||
-                                    (!currentActiveSession.isOpen && !viewModel.geckoManager.isEngineManaged(resumeTab.id))
+                                    viewModel.geckoManager.isSessionDead(currentActiveSession)
                                 )
                         ) {
                             viewModel.updateTabById(resumeTab.id) { it.copy(errorState = null) }
@@ -3402,7 +3405,7 @@ fun BrowserScreen(
                             if (currentTab != null && (
                                     viewModel.consumeTabNeedsReload(currentTab.id) ||
                                         latePoolSession == null ||
-                                        (!latePoolSession.isOpen && !viewModel.geckoManager.isEngineManaged(currentTab.id))
+                                        viewModel.geckoManager.isSessionDead(latePoolSession)
                                     )
                             ) {
                                 viewModel.updateTabById(currentTab.id) { it.copy(errorState = null) }
@@ -4111,7 +4114,7 @@ fun BrowserScreen(
                                                             val currentTab = viewModel.activeTab
                                                             val isStaleSession = currentTab != null && (
                                                                 viewModel.geckoManager.peekSession(currentTab.id) !== activeSession ||
-                                                                    (!activeSession.isOpen && !viewModel.geckoManager.isEngineManaged(currentTab.id))
+                                                                    viewModel.geckoManager.isSessionDead(activeSession)
                                                                 )
                                                             if (isStaleSession) {
                                                                 geckoView.post {
@@ -4119,6 +4122,15 @@ fun BrowserScreen(
                                                                 }
                                                             } else if (geckoView.session != activeSession) {
                                                                 val previousSession = geckoView.session
+                                                                if (previousSession != null &&
+                                                                    previousSession.isOpen &&
+                                                                    !viewModel.geckoManager.isSessionAwaitingRestorePaint(previousSession)
+                                                                ) {
+                                                                    try {
+                                                                        previousSession.flushSessionState()
+                                                                    } catch (_: Exception) {
+                                                                    }
+                                                                }
                                                                 geckoView.releaseSession()
                                                                 if (previousSession != null &&
                                                                     settingsState.value.isEnabledBackgroundPlayback &&

@@ -221,9 +221,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val memoryUsage = _browserSettings.value.memoryUsage
 
         tabs.forEach { tab ->
+            geckoManager.flushSessionStateIfOpen(tab.id)
             val liveState = geckoManager.getSessionStateString(tab.id)
             if (liveState != null) {
-                tabManager.saveTabStateAsync(tab.id, liveState)
+                tabManager.saveTabStateSync(tab.id, liveState)
             }
 
             val isProtectedMedia = allowBackground && geckoManager.isTabProtectedMedia(tab.id)
@@ -363,13 +364,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
 
         val targetTabs = tabManager.loadTabs(targetProfileId, null).toMutableList()
+        geckoManager.flushSessionStateIfOpen(tabToMove.id)
         val liveState = geckoManager.getSessionStateString(tabToMove.id)
             ?: tabToMove.savedState
             ?: tabManager.loadTabState(tabToMove.id)
 
         val newTabId = System.currentTimeMillis()
         if (liveState != null) {
-            tabManager.saveTabStateAsync(newTabId, liveState)
+            tabManager.saveTabStateSync(newTabId, liveState)
         }
         tabManager.deleteTabState(tabToMove.id)
 
@@ -1643,6 +1645,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun snapshotStateBeforeClose(tab: Tab) {
+        geckoManager.flushSessionStateIfOpen(tab.id)
         val stateStr = geckoManager.getSessionStateString(tab.id)
             ?: tab.savedState
             ?: tabManager.loadTabState(tab.id)
@@ -1655,14 +1658,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val tabStateSaveJobs = mutableMapOf<Long, Job>()
 
     fun scheduleSaveTabState(tabId: Long) {
-        tabStateSaveJobs[tabId]?.cancel()
-        tabStateSaveJobs[tabId] = viewModelScope.launch(Dispatchers.IO) {
-            delay(150.milliseconds)
-            val stateStr = geckoManager.getSessionStateString(tabId)
-            if (stateStr != null) {
-                tabManager.saveTabStateSync(tabId, stateStr)
-            }
-        }
+        val stateStr = geckoManager.getSessionStateString(tabId) ?: return
+        tabManager.saveTabStateAsync(tabId, stateStr)
     }
 
     fun flushLiveTabStatesToDisk() {
@@ -1671,7 +1668,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         tabStateSaveJobs.values.forEach { it.cancel() }
         tabStateSaveJobs.clear()
         if (!isStandaloneMode.value) {
-            tabManager.saveTabs(activeProfileId.value, tabs.toList(), _activeTabIndex.value)
+            tabManager.saveTabs(
+                activeProfileId.value,
+                tabs.toList(),
+                _activeTabIndex.value,
+                commit = true
+            )
         }
         geckoManager.flushStateCacheToDisk()
     }
@@ -1688,9 +1690,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
             isInitialized = true
 
+            val activeIdsSnapshot = tabs.map { it.id }
+            val activeProfileSnapshot = activeProfileId.value
+            val profilesSnapshot = profiles.toList()
             viewModelScope.launch(Dispatchers.IO) {
-                val validIds = profiles.flatMap { profile ->
-                    if (profile.id == activeProfileId.value) tabs.map { it.id }
+                val validIds = profilesSnapshot.flatMap { profile ->
+                    if (profile.id == activeProfileSnapshot) activeIdsSnapshot
                     else tabManager.loadTabs(profile.id, null).map { it.id }
                 }.toSet()
                 tabManager.pruneOrphanTabStates(validIds)
@@ -1707,9 +1712,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val currentIndex = _activeTabIndex.value
 
         if (newIndex != currentIndex && newIndex in tabs.indices) {
-            // deactivate current tab unless it is actively playing background media
+            // flush and persist leaving tab state before pausing or switching
             if (currentIndex in tabs.indices) {
                 val oldTab = tabs[currentIndex]
+                geckoManager.flushAndPersistTabState(oldTab.id)
                 val isPlayingTab = _browserSettings.value.isEnabledBackgroundPlayback &&
                     geckoManager.isTabProtectedMedia(oldTab.id)
                 if (!isPlayingTab) {
@@ -1718,10 +1724,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 tabs[currentIndex] = tabs[currentIndex].copy(state = TabState.BACKGROUND)
             }
 
+            val newlyActiveId = tabs[newIndex].id
+            if (consumeTabNeedsReload(newlyActiveId)) {
+                tabs[newIndex] = tabs[newIndex].copy(errorState = null)
+                geckoManager.forceKillSession(newlyActiveId)
+            }
             tabs[newIndex] = tabs[newIndex].copy(state = TabState.ACTIVE)
             _activeTabIndex.value = newIndex
 
-            val newlyActiveId = tabs[newIndex].id
             geckoManager.activeTabId = newlyActiveId
             enforceLiveSessionLimit()
 
@@ -1823,6 +1833,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val currentIndex = _activeTabIndex.value
         if (currentIndex in tabs.indices) {
             val oldTab = tabs[currentIndex]
+            geckoManager.flushAndPersistTabState(oldTab.id)
             val isPlayingTab = _browserSettings.value.isEnabledBackgroundPlayback &&
                 geckoManager.isTabProtectedMedia(oldTab.id)
             if (!isPlayingTab) {
@@ -1857,6 +1868,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             val currentIndex = _activeTabIndex.value
             if (currentIndex in tabs.indices) {
                 val oldTab = tabs[currentIndex]
+                geckoManager.flushAndPersistTabState(oldTab.id)
                 val isPlayingTab = _browserSettings.value.isEnabledBackgroundPlayback &&
                     geckoManager.isTabProtectedMedia(oldTab.id)
                 if (!isPlayingTab) {
@@ -1883,6 +1895,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val originalTab = currentInspectingTab
 
         if (originalTab != null) {
+            geckoManager.flushSessionStateIfOpen(originalTab.id)
             val liveState = geckoManager.getSessionStateString(originalTab.id)
                 ?: originalTab.savedState
                 ?: tabManager.loadTabState(originalTab.id)
@@ -1904,6 +1917,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             val currentIndex = _activeTabIndex.value
             if (currentIndex in tabs.indices) {
                 val oldTab = tabs[currentIndex]
+                geckoManager.flushAndPersistTabState(oldTab.id)
                 val isPlayingTab = _browserSettings.value.isEnabledBackgroundPlayback &&
                     geckoManager.isTabProtectedMedia(oldTab.id)
                 if (!isPlayingTab) {

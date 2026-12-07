@@ -86,6 +86,8 @@ import coil.Coil
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import kotlinx.coroutines.withContext
+import java.util.Collections
+import java.util.WeakHashMap
 import kotlin.time.Duration.Companion.milliseconds
 
 private const val UBLOCK_ID = "uBlock0@raymondhill.net"
@@ -198,6 +200,11 @@ class GeckoManager(private val context: Context) {
     private val tabManager = TabManager(context)
     private val stateCache = mutableMapOf<Long, GeckoSession.SessionState>()
     private val pendingRestoreStates = mutableMapOf<GeckoSession, GeckoSession.SessionState>()
+    private val sessionsAwaitingRestorePaint = mutableSetOf<GeckoSession>()
+    private val closedSessions = Collections.newSetFromMap(WeakHashMap<GeckoSession, Boolean>())
+
+    fun isSessionDead(session: GeckoSession?): Boolean =
+        session != null && closedSessions.contains(session)
 
     private val engineManagedSessionIds = mutableSetOf<Long>()
     private val loadedOrRestoredSessionIds = mutableSetOf<Long>()
@@ -252,9 +259,27 @@ class GeckoManager(private val context: Context) {
         loadedOrRestoredSessionIds.remove(tabId)
     }
 
+    fun flushSessionStateIfOpen(tabId: Long) {
+        val session = sessionPool[tabId] ?: return
+        if (session.isOpen && !isSessionAwaitingRestorePaint(session)) {
+            try {
+                session.flushSessionState()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun flushAndPersistTabState(tabId: Long) {
+        flushSessionStateIfOpen(tabId)
+        val state = stateCache[tabId]
+        if (state != null) {
+            tabManager.saveTabStateAsync(tabId, state.toString())
+        }
+    }
+
     fun flushOpenSessionStates() {
         sessionPool.values.forEach { session ->
-            if (session.isOpen) {
+            if (session.isOpen && !isSessionAwaitingRestorePaint(session)) {
                 try {
                     session.flushSessionState()
                 } catch (_: Exception) {
@@ -303,6 +328,7 @@ class GeckoManager(private val context: Context) {
         sessionLatestMediaSession.remove(session)
         sessionTabIdMap.remove(session)
         pendingRestoreStates.remove(session)
+        sessionsAwaitingRestorePaint.remove(session)
     }
 
     fun isSessionProtectedMedia(session: GeckoSession?): Boolean {
@@ -436,10 +462,11 @@ class GeckoManager(private val context: Context) {
         loadedOrRestoredSessionIds.remove(tabId)
         val cachedState = stateCache.remove(tabId)
         if (cachedState != null) {
-            tabManager.saveTabStateAsync(tabId, cachedState.toString())
+            tabManager.saveTabStateSync(tabId, cachedState.toString())
         }
 
         val sessionToClose = sessionPool.remove(tabId) ?: return false
+        closedSessions.add(sessionToClose)
         sessionToClose.apply {
             cleanupMediaTrackingForSession(this)
             sessionProfileMap.remove(this)
@@ -1161,6 +1188,9 @@ class GeckoManager(private val context: Context) {
                 tabManager.saveTabStateAsync(id, cachedState.toString())
             }
             val sessionToClose = sessionPool.remove(id)
+            if (sessionToClose != null) {
+                closedSessions.add(sessionToClose)
+            }
             sessionToClose?.apply {
                 cleanupMediaTrackingForSession(this)
                 sessionProfileMap.remove(this)
@@ -1191,9 +1221,9 @@ class GeckoManager(private val context: Context) {
         isDesktopMode: Boolean = false,
         isEnabledBackgroundPlayback: Boolean = this.isBackgroundPlaybackEnabled
     ): GeckoSession {
-        // drop closed non-engine sessions so callers never reuse a dead session
+        // drop explicitly closed sessions so callers never reuse a dead session
         val existing = sessionPool[tab.id]
-        if (existing != null && !existing.isOpen && !isEngineManaged(tab.id)) {
+        if (existing != null && isSessionDead(existing)) {
             cleanupMediaTrackingForSession(existing)
             sessionProfileMap.remove(existing)
             sessionPageTitleMap.remove(existing)
@@ -1207,18 +1237,6 @@ class GeckoManager(private val context: Context) {
         }
         sessionTabIdMap[session] = tab.id
         touchLiveSession(tab.id)
-
-        if (!session.isOpen) {
-            val isManagedByEngine = isEngineManaged(tab.id)
-
-            if (!isManagedByEngine) {
-                try {
-                    session.open(runtime)
-                } catch (_: IllegalStateException) {
-                }
-            }
-        }
-
         killedSessionIds.remove(tab.id)
 
         return session
@@ -1242,6 +1260,7 @@ class GeckoManager(private val context: Context) {
         isHolding2xSpeed = false
 
         sessionPool.values.toList().forEach { session ->
+            closedSessions.add(session)
             try {
                 if (session.isOpen) {
                     session.setActive(false)
@@ -1256,6 +1275,7 @@ class GeckoManager(private val context: Context) {
         mediaGraceDeadlinesMs.clear()
         sessionLatestMediaSession.clear()
         pendingRestoreStates.clear()
+        sessionsAwaitingRestorePaint.clear()
         liveSessionStack.clear()
         loadedOrRestoredSessionIds.clear()
         sessionProfileMap.clear()
@@ -1279,6 +1299,9 @@ class GeckoManager(private val context: Context) {
         liveSessionStack.remove(tab.id)
         loadedOrRestoredSessionIds.remove(tab.id)
         val sessionToClose = sessionPool.remove(tab.id)
+        if (sessionToClose != null) {
+            closedSessions.add(sessionToClose)
+        }
         sessionToClose?.apply {
             cleanupMediaTrackingForSession(this)
             sessionProfileMap.remove(this)
@@ -1341,10 +1364,22 @@ class GeckoManager(private val context: Context) {
     fun applyPendingRestore(session: GeckoSession): Boolean {
         val pendingState = pendingRestoreStates.remove(session) ?: return false
         if (session.isOpen) {
+            sessionsAwaitingRestorePaint.add(session)
             session.restoreState(pendingState)
             return true
         }
         return false
+    }
+
+    fun markSessionRestoredPainted(session: GeckoSession?) {
+        if (session != null) {
+            sessionsAwaitingRestorePaint.remove(session)
+        }
+    }
+
+    fun isSessionAwaitingRestorePaint(session: GeckoSession?): Boolean {
+        return session != null &&
+            (pendingRestoreStates.containsKey(session) || sessionsAwaitingRestorePaint.contains(session))
     }
 
     fun getSessionStateString(tabId: Long): String? {
@@ -1361,8 +1396,11 @@ class GeckoManager(private val context: Context) {
     }
 
     private fun handleSessionDeath(session: GeckoSession, tabId: Long) {
+        closedSessions.add(session)
+        engineManagedSessionIds.remove(tabId)
         liveSessionStack.remove(tabId)
         loadedOrRestoredSessionIds.remove(tabId)
+        stateCache[tabId]?.let { tabManager.saveTabStateSync(tabId, it.toString()) }
         cleanupMediaTrackingForSession(session)
         if (session == activeMediaGeckoSession || session == activeSilentVideoSession || session == currentFullscreenSession) {
             if (session == activeMediaGeckoSession) {
@@ -1389,10 +1427,13 @@ class GeckoManager(private val context: Context) {
     }
 
     fun forceKillSession(tabId: Long) {
+        engineManagedSessionIds.remove(tabId)
         liveSessionStack.remove(tabId)
         loadedOrRestoredSessionIds.remove(tabId)
+        stateCache[tabId]?.let { tabManager.saveTabStateSync(tabId, it.toString()) }
         val session = sessionPool.remove(tabId)
         if (session != null) {
+            closedSessions.add(session)
             cleanupMediaTrackingForSession(session)
             sessionProfileMap.remove(session)
             sessionPageTitleMap.remove(session)
@@ -1890,8 +1931,8 @@ class GeckoManager(private val context: Context) {
             session: GeckoSession,
             state: GeckoSession.SessionState
         ) -> Unit,
-        onCanGoBackFun: (session: GeckoSession, canGoBack: Boolean) -> Unit,
-        onCanGoForwardFun: (session: GeckoSession, canGoForward: Boolean) -> Unit,
+        onCanGoBackFun: (eventTabId: Long, session: GeckoSession, canGoBack: Boolean) -> Unit,
+        onCanGoForwardFun: (eventTabId: Long, session: GeckoSession, canGoForward: Boolean) -> Unit,
         setPermissionDelegate: (request: CustomPermissionRequest) -> Unit,
 
         onPageStartFun: (eventTabId: Long, session: GeckoSession, url: String) -> Unit,
@@ -2654,11 +2695,11 @@ class GeckoManager(private val context: Context) {
 
 
             override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
-                onCanGoBackFun(session, canGoBack)
+                onCanGoBackFun(eventTabId, session, canGoBack)
             }
 
             override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
-                onCanGoForwardFun(session, canGoForward)
+                onCanGoForwardFun(eventTabId, session, canGoForward)
             }
 
             override fun onLoadError(
@@ -2666,10 +2707,9 @@ class GeckoManager(private val context: Context) {
                 uri: String?,
                 error: WebRequestError
             ): GeckoResult<String>? {
+                sessionsAwaitingRestorePaint.remove(session)
                 onLoadErrorFun(eventTabId, session, uri, error)
-//                return GeckoResult.fromValue("about:blank")
                 return null
-
             }
 
             override fun onLoadRequest(
@@ -2762,6 +2802,13 @@ class GeckoManager(private val context: Context) {
 
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
+                val currentUrl = sessionUrlMap[session]
+                val expectedBlankRestore = stateCache[eventTabId]?.let {
+                    it.isEmpty() || (it.size == 1 && it[0].uri == "about:blank")
+                } == true
+                if (!success || expectedBlankRestore || (!currentUrl.isNullOrBlank() && currentUrl != "about:blank")) {
+                    sessionsAwaitingRestorePaint.remove(session)
+                }
                 onPageStopFun(eventTabId, session, success)
             }
 
@@ -2773,8 +2820,14 @@ class GeckoManager(private val context: Context) {
                 session: GeckoSession,
                 state: GeckoSession.SessionState
             ) {
-
-                //Log.d("marcState", "onSessionStateChange triggered")
+                if (isSessionDead(session) || pendingRestoreStates.containsKey(session)) return
+                val isBlankState = state.isEmpty() || (state.size == 1 && state[0].uri == "about:blank")
+                val hasNonBlankCached = stateCache[eventTabId]?.let {
+                    it.size > 1 || (it.size == 1 && it[0].uri != "about:blank")
+                } == true
+                if (sessionsAwaitingRestorePaint.contains(session) && isBlankState && hasNonBlankCached) {
+                    return
+                }
                 // save state to restore every session state change
                 stateCache[eventTabId] = state
 
@@ -2791,6 +2844,13 @@ class GeckoManager(private val context: Context) {
             }
 
             override fun onFirstContentfulPaint(session: GeckoSession) {
+                val currentUrl = sessionUrlMap[session]
+                val expectedBlankRestore = stateCache[eventTabId]?.let {
+                    it.isEmpty() || (it.size == 1 && it[0].uri == "about:blank")
+                } == true
+                if (expectedBlankRestore || (!currentUrl.isNullOrBlank() && currentUrl != "about:blank")) {
+                    sessionsAwaitingRestorePaint.remove(session)
+                }
                 onContentPaintedFun(eventTabId)
             }
 

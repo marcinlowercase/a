@@ -193,7 +193,7 @@ fun NavigationItem(
                 val poolSession = currentTab?.let { viewModel.geckoManager.peekSession(it.id) }
                 val isStale = currentTab != null && (
                     poolSession !== activeSession ||
-                        (!activeSession.isOpen && !viewModel.geckoManager.isEngineManaged(currentTab.id))
+                        viewModel.geckoManager.isSessionDead(activeSession)
                     )
                 val liveSession = if (isStale && currentTab != null) {
                     viewModel.geckoManager.forceKillSession(currentTab.id)

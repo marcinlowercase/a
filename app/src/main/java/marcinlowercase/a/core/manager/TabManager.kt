@@ -119,23 +119,32 @@ class TabManager(private val context: Context) {
 
     fun pruneOrphanTabStates(validTabIds: Set<Long>) {
         ioScope.launch {
-            try {
-                tabStatesDir.listFiles()?.forEach { file ->
-                    val name = file.name
-                    if (name.endsWith(".state")) {
-                        val id = name.removeSuffix(".state").toLongOrNull()
-                        if (id != null && !validTabIds.contains(id) && !pendingStateWrites.containsKey(id)) {
+            synchronized(stateFileLock) {
+                try {
+                    tabStatesDir.listFiles()?.forEach { file ->
+                        val name = file.name
+                        if (name.endsWith(".state")) {
+                            val id = name.removeSuffix(".state").toLongOrNull()
+                            if (id != null && !validTabIds.contains(id) && !pendingStateWrites.containsKey(id)) {
+                                file.delete()
+                            }
+                        } else if (name.endsWith(".state.tmp")) {
                             file.delete()
                         }
                     }
+                } catch (_: Exception) {
                 }
-            } catch (_: Exception) {
             }
         }
     }
 
-    fun saveTabs(profileId: String, tabs: List<Tab> = emptyList(), activeTabIndex: Int) {
-        prefs.edit {
+    fun saveTabs(
+        profileId: String,
+        tabs: List<Tab> = emptyList(),
+        activeTabIndex: Int,
+        commit: Boolean = false
+    ) {
+        prefs.edit(commit = commit) {
             putString(getTabsKey(profileId), json.encodeToString(tabs))
             putInt(getActiveTabIndexKey(profileId), activeTabIndex)
         }
