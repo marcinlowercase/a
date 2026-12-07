@@ -24,6 +24,7 @@ class CustomPermissionDelegate(
     val tab: MutableState<Tab>,
     private val onShowRequest: (CustomPermissionRequest) -> Unit,
     private val siteSettings: Map<String, SiteSettings>,
+    private val canAllowAudibleAutoplay: () -> Boolean = { false },
 ) : GeckoSession.PermissionDelegate {
 
     override fun onContentPermissionRequest(
@@ -31,6 +32,18 @@ class CustomPermissionDelegate(
         perm: GeckoSession.PermissionDelegate.ContentPermission
     ): GeckoResult<Int?>? {
 
+        if (perm.permission == GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE) {
+            return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW)
+        }
+
+        if (perm.permission == GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE) {
+            val decision = if (canAllowAudibleAutoplay()) {
+                GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+            } else {
+                GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+            }
+            return GeckoResult.fromValue(decision)
+        }
 
         if (perm.permission == GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION) {
             val domain = perm.uri.toDomain()

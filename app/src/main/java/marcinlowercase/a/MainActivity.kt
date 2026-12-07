@@ -1925,10 +1925,29 @@ fun BrowserScreen(
             }
         }
 
+    fun resolveLiveActiveSession(): Pair<GeckoSession, Boolean> {
+        val tab = viewModel.activeTab ?: return activeSession to false
+        val poolSession = viewModel.geckoManager.peekSession(tab.id)
+        val needsRefresh = poolSession !== activeSession ||
+            (!activeSession.isOpen && !viewModel.geckoManager.isEngineManaged(tab.id))
+        if (needsRefresh) {
+            viewModel.geckoManager.forceKillSession(tab.id)
+            viewModel.sessionRefreshTrigger.intValue++
+            val fresh = viewModel.geckoManager.getSession(
+                tab = tab,
+                isDesktopMode = isCurrentDomainDesktop,
+                isEnabledBackgroundPlayback = settings.isEnabledBackgroundPlayback
+            )
+            return fresh to true
+        }
+        return activeSession to false
+    }
+
     fun navigateWebView() {
+        val (liveSession, wasRefreshed) = resolveLiveActiveSession()
         when (viewModel.activeNavAction.value) {
             GestureNavAction.BACK -> if (viewModel.activeTab!!.canGoBack) {
-                activeSession.goBack(true)
+                liveSession.goBack(true)
             }
 
             GestureNavAction.REFRESH -> {
@@ -1936,14 +1955,16 @@ fun BrowserScreen(
                 if (tab?.errorState != null) {
                     val targetUrl = tab.errorState!!.failingUrl.ifBlank { tab.currentURL }
                     viewModel.updateTabById(tab.id) { it.copy(errorState = null) }
-                    webViewLoad(activeSession, targetUrl, context)
+                    webViewLoad(liveSession, targetUrl, context)
+                } else if (wasRefreshed && tab != null) {
+                    webViewLoad(liveSession, tab.currentURL.ifBlank { settings.defaultUrl }, context)
                 } else {
-                    activeSession.reload()
+                    liveSession.reload()
                 }
             }
 
             GestureNavAction.FORWARD -> if (viewModel.activeTab!!.canGoForward) {
-                activeSession.goForward(true)
+                liveSession.goForward(true)
             }
 
             GestureNavAction.CLOSE_TAB -> {
@@ -3346,13 +3367,34 @@ fun BrowserScreen(
 
                     androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
                         isAppInForeground = true
+
+                        // refresh dead or evicted session before re-attaching GeckoView
+                        val resumeTab = viewModel.activeTab
+                        val resumePoolSession = resumeTab?.let { viewModel.geckoManager.peekSession(it.id) }
+                        if (resumeTab != null && (
+                                viewModel.consumeTabNeedsReload(resumeTab.id) ||
+                                    resumePoolSession !== currentActiveSession ||
+                                    (!currentActiveSession.isOpen && !viewModel.geckoManager.isEngineManaged(resumeTab.id))
+                                )
+                        ) {
+                            viewModel.updateTabById(resumeTab.id) { it.copy(errorState = null) }
+                            viewModel.geckoManager.forceKillSession(resumeTab.id)
+                            viewModel.sessionRefreshTrigger.intValue++
+                        }
+
                         isBrowserVisible = true
 
                         coroutineScope.launch {
                             delay(250.milliseconds)
 
                             val currentTab = viewModel.activeTab
-                            if (currentTab != null && viewModel.consumeTabNeedsReload(currentTab.id)) {
+                            val latePoolSession = currentTab?.let { viewModel.geckoManager.peekSession(it.id) }
+                            if (currentTab != null && (
+                                    viewModel.consumeTabNeedsReload(currentTab.id) ||
+                                        latePoolSession == null ||
+                                        (!latePoolSession.isOpen && !viewModel.geckoManager.isEngineManaged(currentTab.id))
+                                    )
+                            ) {
                                 viewModel.updateTabById(currentTab.id) { it.copy(errorState = null) }
                                 viewModel.geckoManager.forceKillSession(currentTab.id)
                                 viewModel.sessionRefreshTrigger.intValue++
@@ -3361,8 +3403,11 @@ fun BrowserScreen(
                             val currentGeckoView = geckoViewRef.value
                             val safeGeckoView = currentGeckoView as? SafeGeckoView
 
-                            // Use currentActiveSession here!
-                            currentActiveSession.setActive(true)
+                            val liveSession = currentTab?.let { viewModel.geckoManager.peekSession(it.id) }
+                                ?: currentActiveSession
+                            if (liveSession.isOpen) {
+                                liveSession.setActive(true)
+                            }
                             safeGeckoView?.reattachKeyboard()
 
                             currentGeckoView?.let { gv ->
@@ -3425,15 +3470,22 @@ fun BrowserScreen(
                             safeGeckoView?.detachKeyboard()
                             keyboardController?.hide()
 
-                            val isPlayingBackgroundMedia = allowBackground &&
-                                    (viewModel.geckoManager.activeMediaGeckoSession == currentActiveSession ||
-                                            viewModel.geckoManager.currentFullscreenSession == currentActiveSession ||
-                                            viewModel.geckoManager.activeSilentVideoSession == currentActiveSession) &&
-                                    !viewModel.geckoManager.isActiveMediaSessionPaused
-                            if (!isPlayingBackgroundMedia) {
+                            val isPlayingBackgroundMedia = !closedPipManually &&
+                                    allowBackground &&
+                                    viewModel.geckoManager.isSessionProtectedMedia(currentActiveSession)
+                            if (isPlayingBackgroundMedia) {
+                                currentActiveSession.setActive(true)
+                            } else {
                                 currentActiveSession.setActive(false)
                                 if (isNewAndroid) {
                                     isBrowserVisible = false
+                                }
+                            }
+
+                            if (!closedPipManually && allowBackground) {
+                                viewModel.geckoManager.ensureMediaSessionsActive()
+                                currentGeckoView?.post {
+                                    viewModel.geckoManager.ensureMediaSessionsActive()
                                 }
                             }
                         }
@@ -3955,6 +4007,12 @@ fun BrowserScreen(
                                                                         ViewGroup.LayoutParams.MATCH_PARENT
                                                                     )
                                                                 isSaveEnabled = false
+                                                                shouldKeepSessionActive = {
+                                                                    settingsState.value.isEnabledBackgroundPlayback &&
+                                                                        session?.let { s ->
+                                                                            viewModel.geckoManager.isSessionProtectedMedia(s)
+                                                                        } == true
+                                                                }
                                                                 activityContextDelegate =
                                                                     GeckoView.ActivityContextDelegate { context }
                                                                 setOnTouchListener { _, event ->
@@ -4001,8 +4059,24 @@ fun BrowserScreen(
                                                             }
                                                         },
                                                         update = { geckoView ->
-                                                            if (geckoView.session != activeSession) {
+                                                            val currentTab = viewModel.activeTab
+                                                            val isStaleSession = currentTab != null && (
+                                                                viewModel.geckoManager.peekSession(currentTab.id) !== activeSession ||
+                                                                    (!activeSession.isOpen && !viewModel.geckoManager.isEngineManaged(currentTab.id))
+                                                                )
+                                                            if (isStaleSession) {
+                                                                geckoView.post {
+                                                                    viewModel.sessionRefreshTrigger.intValue++
+                                                                }
+                                                            } else if (geckoView.session != activeSession) {
+                                                                val previousSession = geckoView.session
                                                                 geckoView.releaseSession()
+                                                                if (previousSession != null &&
+                                                                    settingsState.value.isEnabledBackgroundPlayback &&
+                                                                    viewModel.geckoManager.isSessionProtectedMedia(previousSession)
+                                                                ) {
+                                                                    previousSession.setActive(true)
+                                                                }
                                                                 geckoView.setSession(activeSession)
                                                                 activeSession.setActive(true)
                                                                 geckoView.wakeCompositor()
@@ -4345,7 +4419,8 @@ fun BrowserScreen(
                                 if (viewModel.keyboardShortcutManager.consumePendingNewTab()) {
                                     viewModel.createNewTab(activeTabIndex + 1, suggestion.url)
                                 } else {
-                                    webViewLoad(activeSession, suggestion.url)
+                                    val (liveSession, _) = resolveLiveActiveSession()
+                                    webViewLoad(liveSession, suggestion.url, context)
                                 }
 
                                 focusManager.clearFocus()
@@ -4396,7 +4471,8 @@ fun BrowserScreen(
                             focusManager = focusManager,
                             keyboardController = keyboardController,
                             onNewUrl = { newUrl ->
-                                webViewLoad(activeSession, newUrl, context)
+                                val (liveSession, _) = resolveLiveActiveSession()
+                                webViewLoad(liveSession, newUrl, context)
                             },
 
                             )

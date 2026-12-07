@@ -184,11 +184,25 @@
             return (isInPip() || backgroundPlaybackEnabled) ? "visible" : document.visibilityState;
           }, pageWin)
         });
+        Object.defineProperty(pageDoc, "webkitHidden", {
+          configurable: true,
+          get: exportFunction(function () {
+            return (isInPip() || backgroundPlaybackEnabled) ? false : Boolean(document.webkitHidden);
+          }, pageWin)
+        });
+        Object.defineProperty(pageDoc, "webkitVisibilityState", {
+          configurable: true,
+          get: exportFunction(function () {
+            return (isInPip() || backgroundPlaybackEnabled) ? "visible" : (document.webkitVisibilityState || document.visibilityState);
+          }, pageWin)
+        });
       } catch (_) {}
     } else if (!shouldSpoof && visibilityOverridesApplied) {
       visibilityOverridesApplied = false;
       try { delete pageDoc.hidden; } catch (_) {}
       try { delete pageDoc.visibilityState; } catch (_) {}
+      try { delete pageDoc.webkitHidden; } catch (_) {}
+      try { delete pageDoc.webkitVisibilityState; } catch (_) {}
     }
   }
 
@@ -246,16 +260,30 @@
     syncVisibilityOverrides();
   }
 
-  // fetch initial background playback setting from kotlin
-  browser.runtime.sendNativeMessage("browser", { type: "getSettings" })
-    .then((raw) => {
-      const res = typeof raw === "string" ? JSON.parse(raw) : raw;
-      if (res && typeof res.backgroundPlayback === "boolean") {
-        backgroundPlaybackEnabled = res.backgroundPlayback;
-        syncVisibilityOverrides();
+  // retry initial settings fetch so early document_start runs still pick up background playback
+  let initialSettingsLoaded = false;
+  async function loadInitialSettings() {
+    for (let i = 0; i < 20; i++) {
+      try {
+        const raw = await browser.runtime.sendNativeMessage("browser", { type: "getSettings" });
+        const res = typeof raw === "string" ? JSON.parse(raw) : raw;
+        if (res && typeof res.backgroundPlayback === "boolean") {
+          initialSettingsLoaded = true;
+          backgroundPlaybackEnabled = res.backgroundPlayback;
+          syncVisibilityOverrides();
+          return;
+        }
+      } catch (e) {
+        const msg = e ? (e.message || String(e)) : "";
+        if (msg.includes("Actor 'Conduits' destroyed")) return;
+        await new Promise((r) => setTimeout(r, 25));
       }
-    })
-    .catch(() => {});
+    }
+  }
+  loadInitialSettings();
+  document.addEventListener("DOMContentLoaded", () => {
+    if (!initialSettingsLoaded) loadInitialSettings();
+  }, { once: true });
 
   window.addEventListener("browser_bg_playback_state", (e) => {
     backgroundPlaybackEnabled = Boolean(e && e.detail);
@@ -396,9 +424,16 @@
   document.addEventListener("fullscreenchange", sendVideoAspectRatio, true);
   document.addEventListener("loadedmetadata", sendVideoAspectRatio, true);
 
-  document.addEventListener("visibilitychange", (e) => {
-    if (isInPip() || backgroundPlaybackEnabled) {
-      e.stopImmediatePropagation();
-    }
-  }, true);
+  ["visibilitychange", "webkitvisibilitychange"].forEach((evName) => {
+    document.addEventListener(evName, (e) => {
+      if (isInPip() || backgroundPlaybackEnabled) {
+        e.stopImmediatePropagation();
+      }
+    }, true);
+    window.addEventListener(evName, (e) => {
+      if (isInPip() || backgroundPlaybackEnabled) {
+        e.stopImmediatePropagation();
+      }
+    }, true);
+  });
 })();

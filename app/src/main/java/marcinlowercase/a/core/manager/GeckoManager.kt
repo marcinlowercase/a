@@ -94,6 +94,7 @@ private var coreExtension: WebExtension? = null
 
 private const val INIT = -1.0
 private const val RESET = -2.0
+private const val MEDIA_TRANSITION_GRACE_MS = 45_000L
 
 class GeckoManager(private val context: Context) {
 
@@ -169,6 +170,8 @@ class GeckoManager(private val context: Context) {
                   layers.acceleration.force-enabled: true
                   dom.webgpu.workers.enabled: true
                   media.block-autoplay-until-in-foreground: false
+                  media.autoplay.blocking_policy: 0
+                  dom.suspend_inactive.enabled: false
                 """.trimIndent()
             )
         }
@@ -202,7 +205,13 @@ class GeckoManager(private val context: Context) {
     private var lastGeneratedTabId = 0L
 
     private val sessionPool = mutableStateMapOf<Long, GeckoSession>()
+    private val sessionTabIdMap = mutableMapOf<GeckoSession, Long>()
     private val sessionProfileMap = mutableMapOf<GeckoSession, String>()
+    private val playingMediaSessions = mutableSetOf<GeckoSession>()
+    private val mediaGraceDeadlinesMs = mutableMapOf<GeckoSession, Long>()
+    private val sessionLatestMediaSession = mutableMapOf<GeckoSession, MediaSession>()
+    var isBackgroundPlaybackEnabled: Boolean = true
+        private set
     val sessionPoolSize: Int
         get() = sessionPool.size
     private val killedSessionIds = mutableSetOf<Long>()
@@ -257,35 +266,137 @@ class GeckoManager(private val context: Context) {
         trimToLimit(memoryUsage, activeId)
     }
 
+    private fun markSessionPlaying(session: GeckoSession) {
+        playingMediaSessions.add(session)
+        mediaGraceDeadlinesMs.remove(session)
+        if (isBackgroundPlaybackEnabled && session.isOpen) {
+            session.setActive(true)
+        }
+    }
+
+    private fun markSessionPausedOrStopped(session: GeckoSession, keepTransitionGrace: Boolean = true) {
+        val wasPlaying = playingMediaSessions.remove(session)
+        if (keepTransitionGrace && (wasPlaying ||
+                session == activeMediaGeckoSession ||
+                session == activeSilentVideoSession ||
+                session == currentFullscreenSession)
+        ) {
+            mediaGraceDeadlinesMs[session] = System.currentTimeMillis() + MEDIA_TRANSITION_GRACE_MS
+        }
+    }
+
+    private fun cleanupMediaTrackingForSession(session: GeckoSession) {
+        playingMediaSessions.remove(session)
+        mediaGraceDeadlinesMs.remove(session)
+        sessionLatestMediaSession.remove(session)
+        sessionTabIdMap.remove(session)
+    }
+
+    fun isSessionProtectedMedia(session: GeckoSession?): Boolean {
+        if (session == null) return false
+        val now = System.currentTimeMillis()
+        val inGrace = mediaGraceDeadlinesMs[session]?.let { it > now } == true
+        if (!inGrace) {
+            mediaGraceDeadlinesMs.remove(session)
+        }
+        return playingMediaSessions.contains(session) ||
+            inGrace ||
+            session == activeMediaGeckoSession ||
+            session == activeSilentVideoSession ||
+            session == currentFullscreenSession
+    }
+
+    fun isTabProtectedMedia(tabId: Long?): Boolean {
+        if (tabId == null) return false
+        val session = sessionPool[tabId] ?: return false
+        return isSessionProtectedMedia(session)
+    }
+
+    fun getProtectedMediaTabIds(includePausedActiveSession: Boolean = true): Set<Long> {
+        val now = System.currentTimeMillis()
+        mediaGraceDeadlinesMs.entries.removeAll { it.value <= now }
+
+        val protectedIds = mutableSetOf<Long>()
+        for ((tabId, session) in sessionPool) {
+            val isPlaying = playingMediaSessions.contains(session)
+            val inGrace = mediaGraceDeadlinesMs.containsKey(session)
+            val isCurrentNotificationMedia = includePausedActiveSession && (
+                session == activeMediaGeckoSession ||
+                    session == activeSilentVideoSession ||
+                    session == currentFullscreenSession
+                )
+            if (isPlaying || inGrace || isCurrentNotificationMedia) {
+                protectedIds.add(tabId)
+            }
+        }
+        return protectedIds
+    }
+
+    fun ensureMediaSessionsActive() {
+        if (!isBackgroundPlaybackEnabled) return
+        val now = System.currentTimeMillis()
+        for (session in sessionPool.values) {
+            val inGrace = mediaGraceDeadlinesMs[session]?.let { it > now } == true
+            val isProtected = playingMediaSessions.contains(session) ||
+                inGrace ||
+                session == activeMediaGeckoSession ||
+                session == activeSilentVideoSession ||
+                session == currentFullscreenSession
+            if (isProtected && session.isOpen) {
+                session.setActive(true)
+            }
+        }
+    }
+
+    private fun promoteFallbackMediaSessionIfAny(excludedSession: GeckoSession? = null): Boolean {
+        val fallbackSession = playingMediaSessions.lastOrNull { it != excludedSession && it.isOpen }
+            ?: return false
+        val fallbackMediaSession = sessionLatestMediaSession[fallbackSession] ?: return false
+        activeSilentVideoSession = null
+        activeGeckoMediaSession = fallbackMediaSession
+        activeMediaGeckoSession = fallbackSession
+        activeMediaProfileId = sessionProfileMap[fallbackSession] ?: fallbackSession.settings.contextId
+        isActiveMediaSessionPaused = false
+        domHasPrevTrack = false
+        domHasNextTrack = false
+        isHolding2xSpeed = false
+        applyMediaStateToUi(fallbackSession, fallbackMediaSession, null)
+        syncMediaNotification()
+        return true
+    }
+
     fun trimToLimit(memoryUsage: Int, currentActiveId: Long? = activeTabId) {
-        val protectedMediaTabId = getActiveMediaTabId()
-        val hasMediaTab = protectedMediaTabId != null && sessionPool.containsKey(protectedMediaTabId)
-        val maxSessions = maxSessionsFor(memoryUsage, hasMediaTab)
-        val excess = sessionPool.size - maxSessions
+        val protectedMediaTabIds = getProtectedMediaTabIds(includePausedActiveSession = true)
+        val maxSessions = maxSessionsFor(memoryUsage, hasMediaTab = false)
+        val nonProtectedCount = sessionPool.keys.count { !protectedMediaTabIds.contains(it) }
+        val excess = nonProtectedCount - maxSessions
         if (excess > 0) {
-            evictOldestInactiveSessions(excess, currentActiveId, protectedMediaTabId)
+            evictOldestInactiveSessions(excess, currentActiveId, protectedMediaTabIds)
         }
     }
 
     fun onTrimMemory(level: Int) {
-        val protectedMediaTabId = getActiveMediaTabId()
+        val includePausedActive = level < ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        val protectedMediaTabIds = getProtectedMediaTabIds(includePausedActiveSession = includePausedActive)
         when {
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
                 level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE -> {
-                evictOldestInactiveSessions(liveSessionStack.size, activeTabId, protectedMediaTabId)
+                evictOldestInactiveSessions(liveSessionStack.size, activeTabId, protectedMediaTabIds)
             }
 
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
                 level == ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> {
-                val inactiveCount = liveSessionStack.count { it != activeTabId && it != protectedMediaTabId }
+                val inactiveCount = liveSessionStack.count {
+                    it != activeTabId && !protectedMediaTabIds.contains(it)
+                }
                 if (inactiveCount > 0) {
                     val toEvict = ((inactiveCount + 1) / 2).coerceAtLeast(1)
-                    evictOldestInactiveSessions(toEvict, activeTabId, protectedMediaTabId)
+                    evictOldestInactiveSessions(toEvict, activeTabId, protectedMediaTabIds)
                 }
             }
 
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> {
-                evictOldestInactiveSessions(1, activeTabId, protectedMediaTabId)
+                evictOldestInactiveSessions(1, activeTabId, protectedMediaTabIds)
             }
         }
     }
@@ -293,14 +404,14 @@ class GeckoManager(private val context: Context) {
     private fun evictOldestInactiveSessions(
         countToEvict: Int,
         currentActiveId: Long?,
-        protectedMediaTabId: Long?
+        protectedMediaTabIds: Set<Long>
     ) {
         if (countToEvict <= 0) return
         var evicted = 0
         val candidates = liveSessionStack.toList()
         for (candidateId in candidates) {
             if (evicted >= countToEvict) break
-            if (candidateId == currentActiveId || candidateId == protectedMediaTabId) continue
+            if (candidateId == currentActiveId || protectedMediaTabIds.contains(candidateId)) continue
             if (evictSession(candidateId)) {
                 evicted++
             }
@@ -317,19 +428,24 @@ class GeckoManager(private val context: Context) {
 
         val sessionToClose = sessionPool.remove(tabId) ?: return false
         sessionToClose.apply {
+            cleanupMediaTrackingForSession(this)
             sessionProfileMap.remove(this)
             sessionPageTitleMap.remove(this)
             sessionUrlMap.remove(this)
             if (this == activeMediaGeckoSession || this == activeSilentVideoSession || this == currentFullscreenSession) {
-                context.stopService(Intent(context, MediaPlaybackService::class.java))
                 if (this == activeMediaGeckoSession) {
                     activeGeckoMediaSession = null
                     activeMediaGeckoSession = null
                 }
                 if (this == activeSilentVideoSession) activeSilentVideoSession = null
                 if (this == currentFullscreenSession) currentFullscreenSession = null
-                if (activeMediaGeckoSession == null && activeSilentVideoSession == null && currentFullscreenSession == null) {
+                if (!promoteFallbackMediaSessionIfAny(this) &&
+                    activeMediaGeckoSession == null &&
+                    activeSilentVideoSession == null &&
+                    currentFullscreenSession == null
+                ) {
                     activeMediaProfileId = null
+                    context.stopService(Intent(context, MediaPlaybackService::class.java))
                 }
             }
             if (isOpen) {
@@ -393,6 +509,7 @@ class GeckoManager(private val context: Context) {
     }
 
     fun setBackgroundPlaybackEnabled(enabled: Boolean) {
+        isBackgroundPlaybackEnabled = enabled
         val jsPayload = "javascript:void(window.dispatchEvent(new CustomEvent('browser_bg_playback_state', { detail: $enabled })));"
         sessionPool.values.forEach { session ->
             if (session.isOpen) {
@@ -1032,6 +1149,7 @@ class GeckoManager(private val context: Context) {
             }
             val sessionToClose = sessionPool.remove(id)
             sessionToClose?.apply {
+                cleanupMediaTrackingForSession(this)
                 sessionProfileMap.remove(this)
                 sessionPageTitleMap.remove(this)
                 sessionUrlMap.remove(this)
@@ -1053,10 +1171,28 @@ class GeckoManager(private val context: Context) {
         }
     }
 
-    fun getSession(tab: Tab, isDesktopMode: Boolean = false, isEnabledBackgroundPlayback: Boolean = true): GeckoSession {
+    fun peekSession(tabId: Long): GeckoSession? = sessionPool[tabId]
+
+    fun getSession(
+        tab: Tab,
+        isDesktopMode: Boolean = false,
+        isEnabledBackgroundPlayback: Boolean = this.isBackgroundPlaybackEnabled
+    ): GeckoSession {
+        // drop closed non-engine sessions so callers never reuse a dead session
+        val existing = sessionPool[tab.id]
+        if (existing != null && !existing.isOpen && !isEngineManaged(tab.id)) {
+            cleanupMediaTrackingForSession(existing)
+            sessionProfileMap.remove(existing)
+            sessionPageTitleMap.remove(existing)
+            sessionUrlMap.remove(existing)
+            sessionPool.remove(tab.id)
+            loadedOrRestoredSessionIds.remove(tab.id)
+        }
+
         val session = sessionPool.getOrPut(tab.id) {
             createAndConfigureSession(tab, isDesktopMode, isEnabledBackgroundPlayback)
         }
+        sessionTabIdMap[session] = tab.id
         touchLiveSession(tab.id)
 
         if (!session.isOpen) {
@@ -1102,6 +1238,10 @@ class GeckoManager(private val context: Context) {
             }
         }
         sessionPool.clear()
+        sessionTabIdMap.clear()
+        playingMediaSessions.clear()
+        mediaGraceDeadlinesMs.clear()
+        sessionLatestMediaSession.clear()
         liveSessionStack.clear()
         loadedOrRestoredSessionIds.clear()
         sessionProfileMap.clear()
@@ -1126,19 +1266,24 @@ class GeckoManager(private val context: Context) {
         loadedOrRestoredSessionIds.remove(tab.id)
         val sessionToClose = sessionPool.remove(tab.id)
         sessionToClose?.apply {
+            cleanupMediaTrackingForSession(this)
             sessionProfileMap.remove(this)
             sessionPageTitleMap.remove(this)
             sessionUrlMap.remove(this)
             if (this == activeMediaGeckoSession || this == activeSilentVideoSession || this == currentFullscreenSession) {
-                context.stopService(Intent(context, MediaPlaybackService::class.java))
                 if (this == activeMediaGeckoSession) {
                     activeGeckoMediaSession = null
                     activeMediaGeckoSession = null
                 }
                 if (this == activeSilentVideoSession) activeSilentVideoSession = null
                 if (this == currentFullscreenSession) currentFullscreenSession = null
-                if (activeMediaGeckoSession == null && activeSilentVideoSession == null && currentFullscreenSession == null) {
+                if (!promoteFallbackMediaSessionIfAny(this) &&
+                    activeMediaGeckoSession == null &&
+                    activeSilentVideoSession == null &&
+                    currentFullscreenSession == null
+                ) {
                     activeMediaProfileId = null
+                    context.stopService(Intent(context, MediaPlaybackService::class.java))
                 }
             }
             close()
@@ -1195,16 +1340,21 @@ class GeckoManager(private val context: Context) {
     private fun handleSessionDeath(session: GeckoSession, tabId: Long) {
         liveSessionStack.remove(tabId)
         loadedOrRestoredSessionIds.remove(tabId)
+        cleanupMediaTrackingForSession(session)
         if (session == activeMediaGeckoSession || session == activeSilentVideoSession || session == currentFullscreenSession) {
-            context.stopService(Intent(context, MediaPlaybackService::class.java))
             if (session == activeMediaGeckoSession) {
                 activeGeckoMediaSession = null
                 activeMediaGeckoSession = null
             }
             if (session == activeSilentVideoSession) activeSilentVideoSession = null
             if (session == currentFullscreenSession) currentFullscreenSession = null
-            if (activeMediaGeckoSession == null && activeSilentVideoSession == null && currentFullscreenSession == null) {
+            if (!promoteFallbackMediaSessionIfAny(session) &&
+                activeMediaGeckoSession == null &&
+                activeSilentVideoSession == null &&
+                currentFullscreenSession == null
+            ) {
                 activeMediaProfileId = null
+                context.stopService(Intent(context, MediaPlaybackService::class.java))
             }
         }
         sessionPool.remove(tabId)
@@ -1220,21 +1370,26 @@ class GeckoManager(private val context: Context) {
         loadedOrRestoredSessionIds.remove(tabId)
         val session = sessionPool.remove(tabId)
         if (session != null) {
+            cleanupMediaTrackingForSession(session)
             sessionProfileMap.remove(session)
             sessionPageTitleMap.remove(session)
             sessionUrlMap.remove(session)
         }
 
         if (session == activeMediaGeckoSession || session == activeSilentVideoSession || session == currentFullscreenSession) {
-            context.stopService(Intent(context, MediaPlaybackService::class.java))
             if (session == activeMediaGeckoSession) {
                 activeGeckoMediaSession = null
                 activeMediaGeckoSession = null
             }
             if (session == activeSilentVideoSession) activeSilentVideoSession = null
             if (session == currentFullscreenSession) currentFullscreenSession = null
-            if (activeMediaGeckoSession == null && activeSilentVideoSession == null && currentFullscreenSession == null) {
+            if (!promoteFallbackMediaSessionIfAny(session) &&
+                activeMediaGeckoSession == null &&
+                activeSilentVideoSession == null &&
+                currentFullscreenSession == null
+            ) {
                 activeMediaProfileId = null
+                context.stopService(Intent(context, MediaPlaybackService::class.java))
             }
         }
         if (session?.isOpen == true) {
@@ -1327,7 +1482,12 @@ class GeckoManager(private val context: Context) {
         if (controller == null) {
             val targetSession = currentFullscreenSession ?: activeSilentVideoSession ?: return
             when (command) {
-                "play" -> dispatchSilentVideoCommand(targetSession, "play", 0.0)
+                "play" -> {
+                    if (isBackgroundPlaybackEnabled && targetSession.isOpen) {
+                        targetSession.setActive(true)
+                    }
+                    dispatchSilentVideoCommand(targetSession, "play", 0.0)
+                }
                 "pause" -> dispatchSilentVideoCommand(targetSession, "pause", 0.0)
                 "next_5" -> dispatchSilentVideoCommand(targetSession, "seek_delta", mediaSeekStepSeconds)
                 "prev_5" -> dispatchSilentVideoCommand(targetSession, "seek_delta", -mediaSeekStepSeconds)
@@ -1342,7 +1502,14 @@ class GeckoManager(private val context: Context) {
         val domSession = activeMediaGeckoSession ?: currentFullscreenSession
 
         when (command) {
-            "play" -> controller.play()
+            "play" -> {
+                if (isBackgroundPlaybackEnabled) {
+                    (activeMediaGeckoSession ?: currentFullscreenSession ?: activeSilentVideoSession)
+                        ?.takeIf { it.isOpen }
+                        ?.setActive(true)
+                }
+                controller.play()
+            }
             "pause" -> controller.pause()
             "next_track" -> {
                 if ((activeMediaFeatures and MediaSession.Feature.NEXT_TRACK) != 0L) {
@@ -1422,13 +1589,49 @@ class GeckoManager(private val context: Context) {
     private fun scheduleMediaServiceStop() {
         pendingServiceStopJob?.cancel()
         pendingServiceStopJob = MainScope().launch {
-            kotlinx.coroutines.delay(3000.milliseconds)
-            if (activeGeckoMediaSession == null && activeSilentVideoSession == null && currentFullscreenSession == null) {
-                currentArtworkBitmap = null
-                lastArtworkImage = null
-                lastFallbackArtworkUrl = ""
-                context.stopService(Intent(context, MediaPlaybackService::class.java))
+            while (true) {
+                val now = System.currentTimeMillis()
+                val maxGraceDeadline = mediaGraceDeadlinesMs.values.maxOrNull() ?: 0L
+                val remainingGraceMs = (maxGraceDeadline - now).coerceAtLeast(0L)
+                val waitMs = maxOf(15_000L, remainingGraceMs)
+                kotlinx.coroutines.delay(waitMs.milliseconds)
+
+                val nowAfter = System.currentTimeMillis()
+                mediaGraceDeadlinesMs.entries.removeAll { it.value <= nowAfter }
+                val hasActiveSession = activeGeckoMediaSession != null ||
+                    activeSilentVideoSession != null ||
+                    currentFullscreenSession != null ||
+                    playingMediaSessions.isNotEmpty()
+                if (!hasActiveSession && mediaGraceDeadlinesMs.isEmpty()) {
+                    currentArtworkBitmap = null
+                    lastArtworkImage = null
+                    lastFallbackArtworkUrl = ""
+                    context.stopService(Intent(context, MediaPlaybackService::class.java))
+                    break
+                } else if (hasActiveSession) {
+                    break
+                }
             }
+        }
+    }
+
+    private fun syncMediaNotificationForGrace() {
+        onMediaPlaybackStateChanged?.invoke()
+        if (mediaGraceDeadlinesMs.isEmpty()) return
+        val intent = Intent(context, MediaPlaybackService::class.java).apply {
+            putExtra("TITLE", lastTitle.value.ifBlank { "Browser Video" })
+            putExtra("ARTIST", lastArtist.value)
+            putExtra("IS_PAUSED", true)
+            putExtra("POSITION_MS", 0L)
+            putExtra("DURATION_MS", -1L)
+            putExtra("SPEED", 0f)
+            putExtra("SEEK_STEP_SEC", mediaSeekStepSeconds.toInt())
+            putExtra("CAN_PREV", false)
+            putExtra("CAN_NEXT", false)
+        }
+        try {
+            context.startForegroundService(intent)
+        } catch (_: Exception) {
         }
     }
 
@@ -1470,11 +1673,11 @@ class GeckoManager(private val context: Context) {
         pendingServiceStopJob = null
     }
 
-    private fun applyMediaStateToUi(session: GeckoSession, mediaSession: MediaSession, fallbackTab: Tab) {
+    private fun applyMediaStateToUi(session: GeckoSession, mediaSession: MediaSession, fallbackTab: Tab?) {
         val state = sessionMediaMap.getOrPut(mediaSession) { SessionMediaState() }
-        val pageUrl = sessionUrlMap[session] ?: fallbackTab.currentURL
+        val pageUrl = sessionUrlMap[session] ?: fallbackTab?.currentURL ?: ""
         val domain = pageUrl.toDomain()
-        val pageTitle = sessionPageTitleMap[session] ?: fallbackTab.currentTitle
+        val pageTitle = sessionPageTitleMap[session] ?: fallbackTab?.currentTitle ?: ""
 
         lastTitle.value = state.title.ifBlank { pageTitle.ifBlank { domain } }
         lastArtist.value = state.artist.ifBlank { domain }
@@ -1490,8 +1693,13 @@ class GeckoManager(private val context: Context) {
     }
 
     fun getActiveMediaTabId(): Long? {
-        val targetSession = activeMediaGeckoSession ?: currentFullscreenSession ?: activeSilentVideoSession ?: return null
-        return sessionPool.entries.firstOrNull { it.value == targetSession }?.key
+        val targetSession = activeMediaGeckoSession
+            ?: currentFullscreenSession
+            ?: activeSilentVideoSession
+            ?: playingMediaSessions.lastOrNull()
+            ?: return null
+        return sessionTabIdMap[targetSession]
+            ?: sessionPool.entries.firstOrNull { it.value == targetSession }?.key
     }
 
     fun syncMediaNotification() {
@@ -1791,6 +1999,11 @@ class GeckoManager(private val context: Context) {
                                             is JSONObject -> message.optString("artworkUrl", "")
                                             is Map<*, *> -> message["artworkUrl"] as? String ?: ""
                                             else -> ""
+                                        }
+                                        if (!paused) {
+                                            markSessionPlaying(session)
+                                        } else {
+                                            markSessionPausedOrStopped(session, keepTransitionGrace = true)
                                         }
                                         isActiveMediaSessionPaused = paused
                                         lastPositionSnapshot.doubleValue = pos.coerceAtLeast(0.0)
@@ -2405,6 +2618,7 @@ class GeckoManager(private val context: Context) {
                 engineManagedSessionIds.add(newTabId)
 
                 sessionPool[newTabId] = newSession
+                sessionTabIdMap[newSession] = newTabId
                 touchLiveSession(newTabId)
 
                 MainScope().launch {
@@ -2504,15 +2718,20 @@ class GeckoManager(private val context: Context) {
                     domHasPrevTrack = false
                     domHasNextTrack = false
                 }
+                if (playingMediaSessions.contains(session)) {
+                    markSessionPausedOrStopped(session, keepTransitionGrace = true)
+                }
                 if (session == activeSilentVideoSession && activeGeckoMediaSession == null) {
                     activeSilentVideoSession = null
                     currentFullscreenSession = null
-                    activeMediaProfileId = null
                     isHolding2xSpeed = false
                     activePlaybackSpeed = 1.0f
                     isActiveMediaSessionPaused = true
-                    onMediaPlaybackStateChanged?.invoke()
-                    context.stopService(Intent(context, MediaPlaybackService::class.java))
+                    if (!promoteFallbackMediaSessionIfAny(session)) {
+                        activeMediaProfileId = null
+                        onMediaPlaybackStateChanged?.invoke()
+                        scheduleMediaServiceStop()
+                    }
                 }
 
                 onPageStartFun(eventTabId, session, url)
@@ -2706,13 +2925,15 @@ class GeckoManager(private val context: Context) {
         }
 
         session.permissionDelegate = CustomPermissionDelegate(
-
             context = context,
             onShowRequest = { request ->
                 setPermissionDelegate(request)
             },
             tab = tab,
             siteSettings = siteSettings,
+            canAllowAudibleAutoplay = {
+                isBackgroundPlaybackEnabled && isTabProtectedMedia(eventTabId)
+            }
         )
 
         session.promptDelegate = object : GeckoSession.PromptDelegate {
@@ -2895,6 +3116,8 @@ class GeckoManager(private val context: Context) {
         session.mediaSessionDelegate = object : MediaSession.Delegate {
             override fun onActivated(session: GeckoSession, mediaSession: MediaSession) {
                 cancelPendingMediaServiceStop()
+                sessionLatestMediaSession[session] = mediaSession
+                markSessionPlaying(session)
                 activeSilentVideoSession = null
                 activeGeckoMediaSession = mediaSession
                 activeMediaGeckoSession = session
@@ -2915,22 +3138,32 @@ class GeckoManager(private val context: Context) {
 
             override fun onDeactivated(session: GeckoSession, mediaSession: MediaSession) {
                 sessionMediaMap.remove(mediaSession)
+                if (sessionLatestMediaSession[session] == mediaSession) {
+                    sessionLatestMediaSession.remove(session)
+                }
+                markSessionPausedOrStopped(session, keepTransitionGrace = true)
+                if (isBackgroundPlaybackEnabled && session.isOpen) {
+                    session.setActive(true)
+                }
                 if (activeGeckoMediaSession == mediaSession) {
-                    activeGeckoMediaSession = null
-                    activeMediaGeckoSession = null
-                    activeMediaProfileId = null
-                    activeMediaFeatures = 0L
-                    domHasPrevTrack = false
-                    domHasNextTrack = false
-                    isActiveMediaSessionPaused = true
-                    lastPositionSnapshot.doubleValue = INIT
-                    lastDuration.doubleValue = INIT
-                    lastPlaybackRate.doubleValue = 1.0
-                    activePlaybackSpeed = 1.0f
-                    isHolding2xSpeed = false
-                    isInit = true
-                    // keep service and wakelock alive briefly so next track in playlist can auto-start
-                    scheduleMediaServiceStop()
+                    if (!promoteFallbackMediaSessionIfAny(session)) {
+                        activeGeckoMediaSession = null
+                        activeMediaGeckoSession = null
+                        activeMediaProfileId = null
+                        activeMediaFeatures = 0L
+                        domHasPrevTrack = false
+                        domHasNextTrack = false
+                        isActiveMediaSessionPaused = true
+                        lastPositionSnapshot.doubleValue = INIT
+                        lastDuration.doubleValue = INIT
+                        lastPlaybackRate.doubleValue = 1.0
+                        activePlaybackSpeed = 1.0f
+                        isHolding2xSpeed = false
+                        isInit = true
+                        // keep foreground service and locks alive across track transitions
+                        syncMediaNotificationForGrace()
+                        scheduleMediaServiceStop()
+                    }
                 }
             }
 
@@ -3009,6 +3242,10 @@ class GeckoManager(private val context: Context) {
             }
 
             override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
+                markSessionPausedOrStopped(session, keepTransitionGrace = true)
+                if (isBackgroundPlaybackEnabled && session.isOpen) {
+                    session.setActive(true)
+                }
                 if (activeGeckoMediaSession == mediaSession || activeGeckoMediaSession == null) {
                     val switchedSession = activeGeckoMediaSession != mediaSession
                     activeGeckoMediaSession = mediaSession
@@ -3030,6 +3267,8 @@ class GeckoManager(private val context: Context) {
 
             override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
                 cancelPendingMediaServiceStop()
+                sessionLatestMediaSession[session] = mediaSession
+                markSessionPlaying(session)
                 val switchedSession = activeGeckoMediaSession != mediaSession
                 activeSilentVideoSession = null
                 activeGeckoMediaSession = mediaSession
@@ -3056,20 +3295,28 @@ class GeckoManager(private val context: Context) {
             }
 
             override fun onStop(session: GeckoSession, mediaSession: MediaSession) {
+                markSessionPausedOrStopped(session, keepTransitionGrace = true)
+                if (isBackgroundPlaybackEnabled && session.isOpen) {
+                    session.setActive(true)
+                }
                 if (activeGeckoMediaSession == mediaSession) {
-                    activeGeckoMediaSession = null
-                    activeMediaProfileId = null
-                    activeMediaFeatures = 0L
-                    domHasPrevTrack = false
-                    domHasNextTrack = false
-                    isActiveMediaSessionPaused = true
-                    lastPositionSnapshot.doubleValue = INIT
-                    lastDuration.doubleValue = INIT
-                    lastPlaybackRate.doubleValue = 1.0
-                    activePlaybackSpeed = 1.0f
-                    isHolding2xSpeed = false
-                    isInit = true
-                    scheduleMediaServiceStop()
+                    if (!promoteFallbackMediaSessionIfAny(session)) {
+                        activeGeckoMediaSession = null
+                        activeMediaGeckoSession = null
+                        activeMediaProfileId = null
+                        activeMediaFeatures = 0L
+                        domHasPrevTrack = false
+                        domHasNextTrack = false
+                        isActiveMediaSessionPaused = true
+                        lastPositionSnapshot.doubleValue = INIT
+                        lastDuration.doubleValue = INIT
+                        lastPlaybackRate.doubleValue = 1.0
+                        activePlaybackSpeed = 1.0f
+                        isHolding2xSpeed = false
+                        isInit = true
+                        syncMediaNotificationForGrace()
+                        scheduleMediaServiceStop()
+                    }
                 }
                 super.onStop(session, mediaSession)
             }

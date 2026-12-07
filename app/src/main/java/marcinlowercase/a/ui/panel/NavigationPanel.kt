@@ -189,17 +189,43 @@ fun NavigationItem(
             )
             .background(refreshColor)
             .clickable{
+                val currentTab = viewModel.activeTab
+                val poolSession = currentTab?.let { viewModel.geckoManager.peekSession(it.id) }
+                val isStale = currentTab != null && (
+                    poolSession !== activeSession ||
+                        (!activeSession.isOpen && !viewModel.geckoManager.isEngineManaged(currentTab.id))
+                    )
+                val liveSession = if (isStale && currentTab != null) {
+                    viewModel.geckoManager.forceKillSession(currentTab.id)
+                    viewModel.sessionRefreshTrigger.intValue++
+                    viewModel.geckoManager.getSession(
+                        tab = currentTab,
+                        isDesktopMode = viewModel.isCurrentTabDesktopMode(),
+                        isEnabledBackgroundPlayback = settings.value.isEnabledBackgroundPlayback
+                    )
+                } else {
+                    activeSession
+                }
+
                 when (gestureNavAction) {
                     GestureNavAction.BACK -> if (viewModel.activeTab!!.canGoBack) {
-                        activeSession.goBack(true)
+                        liveSession.goBack(true)
                     }
 
                     GestureNavAction.REFRESH -> {
-                        activeSession.reload()
+                        if (isStale && currentTab != null) {
+                            marcinlowercase.a.core.function.webViewLoad(
+                                liveSession,
+                                currentTab.currentURL.ifBlank { settings.value.defaultUrl },
+                                context
+                            )
+                        } else {
+                            liveSession.reload()
+                        }
                     }
 
                     GestureNavAction.FORWARD -> if (viewModel.activeTab!!.canGoForward) {
-                        activeSession.goForward(true)
+                        liveSession.goForward(true)
                     }
 
                     GestureNavAction.CLOSE_TAB -> {

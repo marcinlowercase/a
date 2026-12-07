@@ -210,13 +210,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         if (inspectingAppId.longValue != 0L) inspectingAppId.longValue = 0L
 
-        // identify the active tab and any background media-playing tab of the profile we are leaving
+        // identify active tab and keep all media-playing tabs alive across profile switch
         val currentActiveTabId = activeTab?.id
-        val playingMediaTabId = if (!geckoManager.isActiveMediaSessionPaused && _browserSettings.value.isEnabledBackgroundPlayback) {
-            geckoManager.getActiveMediaTabId()
-        } else {
-            null
-        }
+        val allowBackground = _browserSettings.value.isEnabledBackgroundPlayback
 
         // persist live tab states into per-tab files and manage ram
         val memoryUsage = _browserSettings.value.memoryUsage
@@ -227,27 +223,26 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 tabManager.saveTabStateAsync(tab.id, liveState)
             }
 
-            when (memoryUsage) {
-                0 -> {
-                    if (tab.id != playingMediaTabId) {
+            val isProtectedMedia = allowBackground && geckoManager.isTabProtectedMedia(tab.id)
+            if (isProtectedMedia) {
+                geckoManager.ensureMediaSessionsActive()
+            } else {
+                when (memoryUsage) {
+                    0 -> {
                         loadingTabIds.remove(tab.id)
                         geckoManager.closeSession(tab)
                     }
-                }
 
-                1 -> {
-                    if (tab.id == playingMediaTabId) {
-                        // keep playing media session active so playlist auto-next continues
-                    } else if (tab.id == currentActiveTabId) {
-                        geckoManager.pauseSessionIfExists(tab.id)
-                    } else {
-                        loadingTabIds.remove(tab.id)
-                        geckoManager.closeSession(tab)
+                    1 -> {
+                        if (tab.id == currentActiveTabId) {
+                            geckoManager.pauseSessionIfExists(tab.id)
+                        } else {
+                            loadingTabIds.remove(tab.id)
+                            geckoManager.closeSession(tab)
+                        }
                     }
-                }
 
-                2 -> {
-                    if (tab.id != playingMediaTabId) {
+                    2 -> {
                         geckoManager.pauseSessionIfExists(tab.id)
                     }
                 }
@@ -1707,9 +1702,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             // deactivate current tab unless it is actively playing background media
             if (currentIndex in tabs.indices) {
                 val oldTab = tabs[currentIndex]
-                val isPlayingTab = !geckoManager.isActiveMediaSessionPaused &&
-                    _browserSettings.value.isEnabledBackgroundPlayback &&
-                    oldTab.id == geckoManager.getActiveMediaTabId()
+                val isPlayingTab = _browserSettings.value.isEnabledBackgroundPlayback &&
+                    geckoManager.isTabProtectedMedia(oldTab.id)
                 if (!isPlayingTab) {
                     geckoManager.pauseSessionIfExists(oldTab.id)
                 }
@@ -1821,9 +1815,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val currentIndex = _activeTabIndex.value
         if (currentIndex in tabs.indices) {
             val oldTab = tabs[currentIndex]
-            val isPlayingTab = !geckoManager.isActiveMediaSessionPaused &&
-                _browserSettings.value.isEnabledBackgroundPlayback &&
-                oldTab.id == geckoManager.getActiveMediaTabId()
+            val isPlayingTab = _browserSettings.value.isEnabledBackgroundPlayback &&
+                geckoManager.isTabProtectedMedia(oldTab.id)
             if (!isPlayingTab) {
                 geckoManager.pauseSessionIfExists(oldTab.id)
             }
@@ -1856,9 +1849,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             val currentIndex = _activeTabIndex.value
             if (currentIndex in tabs.indices) {
                 val oldTab = tabs[currentIndex]
-                val isPlayingTab = !geckoManager.isActiveMediaSessionPaused &&
-                    _browserSettings.value.isEnabledBackgroundPlayback &&
-                    oldTab.id == geckoManager.getActiveMediaTabId()
+                val isPlayingTab = _browserSettings.value.isEnabledBackgroundPlayback &&
+                    geckoManager.isTabProtectedMedia(oldTab.id)
                 if (!isPlayingTab) {
                     geckoManager.pauseSessionIfExists(oldTab.id)
                 }
@@ -1904,9 +1896,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             val currentIndex = _activeTabIndex.value
             if (currentIndex in tabs.indices) {
                 val oldTab = tabs[currentIndex]
-                val isPlayingTab = !geckoManager.isActiveMediaSessionPaused &&
-                    _browserSettings.value.isEnabledBackgroundPlayback &&
-                    oldTab.id == geckoManager.getActiveMediaTabId()
+                val isPlayingTab = _browserSettings.value.isEnabledBackgroundPlayback &&
+                    geckoManager.isTabProtectedMedia(oldTab.id)
                 if (!isPlayingTab) {
                     geckoManager.pauseSessionIfExists(oldTab.id)
                 }
@@ -3094,6 +3085,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         geckoManager.setAdBlockEnabled(_browserSettings.value.isAdBlockEnabled)
+        geckoManager.setBackgroundPlaybackEnabled(_browserSettings.value.isEnabledBackgroundPlayback)
         geckoManager.mediaSeekStepSeconds = _browserSettings.value.mediaSeekStep.toDouble()
         startDownloadPolling()
         setupPrefsListener(currentProfileId)

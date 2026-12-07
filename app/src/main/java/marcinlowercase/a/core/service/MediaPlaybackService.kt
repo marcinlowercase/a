@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
@@ -14,6 +15,13 @@ import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import androidx.core.app.NotificationCompat
 import androidx.media.app.NotificationCompat.MediaStyle
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import marcinlowercase.a.CustomApplication
 import marcinlowercase.a.MainActivity
 import marcinlowercase.a.R
@@ -43,6 +51,9 @@ class MediaPlaybackService : Service() {
     private var currentCanNext = false
     private var blackArtBitmap: Bitmap? = null
     private var wakeLock: android.os.PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var pendingLockReleaseJob: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -57,6 +68,16 @@ class MediaPlaybackService : Service() {
             android.os.PowerManager.PARTIAL_WAKE_LOCK,
             "browser:MediaPlaybackWakeLock"
         )?.apply {
+            setReferenceCounted(false)
+        }
+        val wifiManager = applicationContext.getSystemService(WIFI_SERVICE) as? WifiManager
+        val wifiLockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+        } else {
+            @Suppress("DEPRECATION")
+            WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        }
+        wifiLock = wifiManager?.createWifiLock(wifiLockMode, "browser:MediaPlaybackWifiLock")?.apply {
             setReferenceCounted(false)
         }
 
@@ -108,15 +129,52 @@ class MediaPlaybackService : Service() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
     }
 
-    override fun onTaskRemoved(rootIntent: Intent?) {
-        super.onTaskRemoved(rootIntent)
-        (applicationContext as? CustomApplication)?.geckoManager?.stopAllMediaImmediate()
+    private fun acquirePlaybackLocks() {
+        pendingLockReleaseJob?.cancel()
+        pendingLockReleaseJob = null
+        try {
+            // refresh timeout on each track update for long background playlists
+            wakeLock?.acquire(6 * 60 * 60 * 1000L)
+        } catch (_: Exception) {
+        }
+        try {
+            if (wifiLock?.isHeld == false) {
+                wifiLock?.acquire()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun schedulePlaybackLockRelease() {
+        if (pendingLockReleaseJob?.isActive == true) return
+        pendingLockReleaseJob = serviceScope.launch {
+            // keep cpu and wifi awake across brief track switches or loop gaps
+            delay(45_000L)
+            releasePlaybackLocksImmediate()
+        }
+    }
+
+    private fun releasePlaybackLocksImmediate() {
+        pendingLockReleaseJob?.cancel()
+        pendingLockReleaseJob = null
         try {
             if (wakeLock?.isHeld == true) {
                 wakeLock?.release()
             }
         } catch (_: Exception) {
         }
+        try {
+            if (wifiLock?.isHeld == true) {
+                wifiLock?.release()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        (applicationContext as? CustomApplication)?.geckoManager?.stopAllMediaImmediate()
+        releasePlaybackLocksImmediate()
         mediaSession?.isActive = false
         mediaSession?.release()
         mediaSession = null
@@ -286,17 +344,10 @@ class MediaPlaybackService : Service() {
                 .setShowActionsInCompactView(*compactIndices)
         )
 
-        try {
-            if (!isPaused) {
-                if (wakeLock?.isHeld == false) {
-                    wakeLock?.acquire(4 * 60 * 60 * 1000L)
-                }
-            } else {
-                if (wakeLock?.isHeld == true) {
-                    wakeLock?.release()
-                }
-            }
-        } catch (_: Exception) {
+        if (!isPaused) {
+            acquirePlaybackLocks()
+        } else {
+            schedulePlaybackLockRelease()
         }
 
         val notification = notificationBuilder.build()
@@ -309,13 +360,10 @@ class MediaPlaybackService : Service() {
     }
 
     override fun onDestroy() {
-        try {
-            if (wakeLock?.isHeld == true) {
-                wakeLock?.release()
-            }
-        } catch (_: Exception) {
-        }
+        releasePlaybackLocksImmediate()
+        serviceScope.cancel()
         wakeLock = null
+        wifiLock = null
         mediaSession?.isActive = false
         mediaSession?.release()
         blackArtBitmap?.recycle()

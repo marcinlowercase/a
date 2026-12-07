@@ -5,15 +5,84 @@ import android.graphics.Rect
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import org.mozilla.geckoview.GeckoView
+import java.util.Collections
+import java.util.WeakHashMap
 
 class SafeGeckoView(context: Context) : GeckoView(context) {
     var allowInputConnection = true
     private var suppressFocusRequest = false
+    var shouldKeepSessionActive: (() -> Boolean)? = null
+    private lateinit var observedHolders: MutableSet<SurfaceHolder>
+
+    init {
+        observedHolders = Collections.newSetFromMap(WeakHashMap())
+        attachSurfaceCallbacksRecursive(this)
+    }
+
+    private fun attachSurfaceCallbacksRecursive(view: View) {
+        if (!::observedHolders.isInitialized) return
+        if (view is SurfaceView) {
+            val holder = view.holder
+            if (observedHolders.add(holder)) {
+                holder.addCallback(object : SurfaceHolder.Callback {
+                    override fun surfaceCreated(holder: SurfaceHolder) {}
+                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+                    override fun surfaceDestroyed(holder: SurfaceHolder) {
+                        // re-assert active state after GeckoView deactivates session on surface loss
+                        post {
+                            if (shouldKeepSessionActive?.invoke() == true) {
+                                session?.takeIf { it.isOpen }?.setActive(true)
+                            }
+                        }
+                    }
+                })
+            }
+        } else if (view is ViewGroup && view !== this) {
+            for (i in 0 until view.childCount) {
+                attachSurfaceCallbacksRecursive(view.getChildAt(i))
+            }
+        }
+        if (view === this) {
+            for (i in 0 until childCount) {
+                attachSurfaceCallbacksRecursive(getChildAt(i))
+            }
+        }
+    }
+
+    override fun onViewAdded(child: View?) {
+        super.onViewAdded(child)
+        if (child != null) {
+            attachSurfaceCallbacksRecursive(child)
+        }
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility != VISIBLE && shouldKeepSessionActive?.invoke() == true) {
+            post {
+                if (shouldKeepSessionActive?.invoke() == true) {
+                    session?.takeIf { it.isOpen }?.setActive(true)
+                }
+            }
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        val attachedSession = session
+        val keepActive = shouldKeepSessionActive?.invoke() == true
+        super.onDetachedFromWindow()
+        if (keepActive && attachedSession != null && attachedSession.isOpen) {
+            attachedSession.setActive(true)
+        }
+    }
 
     override fun requestFocus(direction: Int, previouslyFocusedRect: Rect?): Boolean {
         if (suppressFocusRequest) return false
