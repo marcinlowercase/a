@@ -1040,8 +1040,18 @@ fun BrowserScreen(
         } ?: SharpMode.ROUND
     }
 
-    LaunchedEffect(sharpMode) {
-        viewModel.syncActiveSharpModeForProvider(sharpMode.ordinal)
+    val isBrowserTextFieldFocused = uiState.value.isFocusOnTextField ||
+        viewModel.isFocusOnPromptTextField.value ||
+        viewModel.landscapeInputSession.value != null
+
+    val providerSharpMode = if (isBrowserTextFieldFocused) {
+        SharpMode.ROUND
+    } else {
+        sharpMode
+    }
+
+    LaunchedEffect(providerSharpMode) {
+        viewModel.syncActiveSharpModeForProvider(providerSharpMode.ordinal)
     }
 
     val hasSharpTopCorners = sharpMode != SharpMode.ROUND

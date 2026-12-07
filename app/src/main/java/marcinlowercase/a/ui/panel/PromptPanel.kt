@@ -26,6 +26,7 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -35,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
@@ -185,6 +187,11 @@ fun PromptPanel(
                         )
 
                         is JsPrompt -> {
+                            DisposableEffect(Unit) {
+                                onDispose {
+                                    viewModel.isFocusOnPromptTextField.value = false
+                                }
+                            }
                             Text(
                                 text = displayState.message,
                                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -195,13 +202,16 @@ fun PromptPanel(
                                 onValueChange = { textInput = it },
                                 maxLines = ceil(settings.value.maxListHeight).toInt(),
                                 modifier = Modifier
-                                    // 1. External padding (margins)
+                                    .onFocusChanged { focusState ->
+                                        viewModel.isFocusOnPromptTextField.value = focusState.hasFocus
+                                    }
+                                    // external padding
                                     .padding(horizontal = settings.value.padding.dp)
                                     .padding(bottom = settings.value.padding.dp)
-                                    // 2. Sizing
+                                    // sizing
                                     .fillMaxWidth()
                                     .heightIn(min = settings.value.heightForLayer(4).dp)
-                                    // 3. Container background and shape (replaces TextFieldDefaults container colors)
+                                    // container background and shape
                                     .background(
                                         color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.1f),
                                         shape = RoundedCornerShape(

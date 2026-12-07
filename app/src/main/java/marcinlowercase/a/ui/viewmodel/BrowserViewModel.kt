@@ -2872,6 +2872,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     var lastSettingsPanelPage: Int = 0
 
     val landscapeInputSession = mutableStateOf<LandscapeInputSession?>(null)
+    val isFocusOnPromptTextField = mutableStateOf(false)
     val requestedManualOrientation = mutableStateOf<Int?>(null)
     val isLandscapeSettingsSubView = mutableStateOf(false)
     val resetSettingsToMainTrigger = mutableIntStateOf(0)
