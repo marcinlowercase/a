@@ -2603,7 +2603,15 @@ fun BrowserScreen(
             }
         }
 
+        var lastObservedTabIdForSave by remember { mutableStateOf<Long?>(null) }
         LaunchedEffect(viewModel.activeTab?.id, viewModel.activeProfileId.value) {
+            val observedTabId = viewModel.activeTab?.id
+            val prevTabId = lastObservedTabIdForSave
+            if (prevTabId != null && prevTabId != observedTabId) {
+                viewModel.geckoManager.flushAndPersistTabState(prevTabId)
+            }
+            lastObservedTabIdForSave = observedTabId
+
             viewModel.pendingPermissionRequest.value = null
             viewModel.pendingMediaPermissionRequest.value = null
             viewModel.dismissJsDialog()
@@ -2941,9 +2949,6 @@ fun BrowserScreen(
                     viewModel.setTabLoading(eventTabId, int < 100)
                 },
                 onLocationChangeFun = { eventTabId, _, url, _, _ ->
-                    if (url != null && !url.startsWith("javascript:")) {
-                        viewModel.geckoManager.flushSessionStateIfOpen(eventTabId)
-                    }
                     if (eventTabId == viewModel.activeTab!!.id
                         && url != null
                         && !url.startsWith("javascript:")
@@ -2996,9 +3001,7 @@ fun BrowserScreen(
                 onNewSessionFunWithId = { id, uri ->
                     viewModel.handleNewSession(id, uri)
                 },
-                onHistoryStateChangeFun = { eventTabId, _, _ ->
-                    viewModel.geckoManager.flushSessionStateIfOpen(eventTabId)
-                },
+                onHistoryStateChangeFun = { _, _, _ -> },
                 onSessionStateChangeFun = { eventTabId, _, _ ->
                     viewModel.scheduleSaveTabState(eventTabId)
                 },
@@ -3105,7 +3108,6 @@ fun BrowserScreen(
                 },
                 onPageStopFun = { eventTabId, _, _ ->
                     viewModel.setTabLoading(eventTabId, false)
-                    viewModel.geckoManager.flushSessionStateIfOpen(eventTabId)
                     if (eventTabId == viewModel.activeTab?.id) {
                         viewModel.updateUI {
                             it.copy(isFirstLoadPWA = false)
@@ -4118,15 +4120,6 @@ fun BrowserScreen(
                                                                 }
                                                             } else if (geckoView.session != activeSession) {
                                                                 val previousSession = geckoView.session
-                                                                if (previousSession != null &&
-                                                                    previousSession.isOpen &&
-                                                                    !viewModel.geckoManager.isSessionAwaitingRestorePaint(previousSession)
-                                                                ) {
-                                                                    try {
-                                                                        previousSession.flushSessionState()
-                                                                    } catch (_: Exception) {
-                                                                    }
-                                                                }
                                                                 geckoView.releaseSession()
                                                                 if (previousSession != null &&
                                                                     settingsState.value.isEnabledBackgroundPlayback &&

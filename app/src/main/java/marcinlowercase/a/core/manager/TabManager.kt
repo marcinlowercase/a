@@ -4,8 +4,8 @@ import android.content.Context
 import android.util.Log
 import androidx.core.content.edit
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -14,6 +14,7 @@ import marcinlowercase.a.core.data_class.Tab
 import marcinlowercase.a.core.enum_class.TabState
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
 @Serializable
 private data class LegacyTabStateEntry(
@@ -23,12 +24,15 @@ private data class LegacyTabStateEntry(
 
 class TabManager(private val context: Context) {
     companion object {
-        private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val ioDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        private val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher)
         private val pendingStateWrites = ConcurrentHashMap<Long, String>()
-        private val stateFileLock = Any()
+        private val tabFileLocks = ConcurrentHashMap<Long, Any>()
         private val pendingRecentlyClosedWrites = ConcurrentHashMap<String, String>()
         private val recentlyClosedLock = Any()
     }
+
+    private fun lockForTab(tabId: Long): Any = tabFileLocks.computeIfAbsent(tabId) { Any() }
 
     private val prefs = context.getSharedPreferences("BrowserTabs", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }
@@ -55,7 +59,7 @@ class TabManager(private val context: Context) {
     fun getActiveTabIndex(profileId: String): Int = prefs.getInt(getActiveTabIndexKey(profileId), 0)
 
     private fun writeStateFileAtomically(tabId: Long, stateString: String) {
-        synchronized(stateFileLock) {
+        synchronized(lockForTab(tabId)) {
             val target = getStateFile(tabId)
             val temp = File(tabStatesDir, "$tabId.state.tmp")
             temp.writeText(stateString)
@@ -85,7 +89,7 @@ class TabManager(private val context: Context) {
     fun saveTabStateSync(tabId: Long, stateString: String?) {
         if (stateString.isNullOrBlank()) {
             pendingStateWrites.remove(tabId)
-            synchronized(stateFileLock) {
+            synchronized(lockForTab(tabId)) {
                 try {
                     getStateFile(tabId).delete()
                     File(tabStatesDir, "$tabId.state.tmp").delete()
@@ -105,7 +109,7 @@ class TabManager(private val context: Context) {
 
     fun loadTabState(tabId: Long): String? {
         pendingStateWrites[tabId]?.let { return it }
-        return synchronized(stateFileLock) {
+        return synchronized(lockForTab(tabId)) {
             try {
                 val file = getStateFile(tabId)
                 if (file.exists()) file.readText() else null
@@ -118,7 +122,7 @@ class TabManager(private val context: Context) {
     fun deleteTabState(tabId: Long) {
         pendingStateWrites.remove(tabId)
         ioScope.launch {
-            synchronized(stateFileLock) {
+            synchronized(lockForTab(tabId)) {
                 try {
                     getStateFile(tabId).delete()
                     File(tabStatesDir, "$tabId.state.tmp").delete()
@@ -130,21 +134,23 @@ class TabManager(private val context: Context) {
 
     fun pruneOrphanTabStates(validTabIds: Set<Long>) {
         ioScope.launch {
-            synchronized(stateFileLock) {
-                try {
-                    tabStatesDir.listFiles()?.forEach { file ->
-                        val name = file.name
-                        if (name.endsWith(".state")) {
-                            val id = name.removeSuffix(".state").toLongOrNull()
-                            if (id != null && !validTabIds.contains(id) && !pendingStateWrites.containsKey(id)) {
-                                file.delete()
+            try {
+                tabStatesDir.listFiles()?.forEach { file ->
+                    val name = file.name
+                    if (name.endsWith(".state")) {
+                        val id = name.removeSuffix(".state").toLongOrNull()
+                        if (id != null && !validTabIds.contains(id) && !pendingStateWrites.containsKey(id)) {
+                            synchronized(lockForTab(id)) {
+                                if (!pendingStateWrites.containsKey(id)) {
+                                    file.delete()
+                                }
                             }
-                        } else if (name.endsWith(".state.tmp")) {
-                            file.delete()
                         }
+                    } else if (name.endsWith(".state.tmp")) {
+                        file.delete()
                     }
-                } catch (_: Exception) {
                 }
+            } catch (_: Exception) {
             }
         }
     }

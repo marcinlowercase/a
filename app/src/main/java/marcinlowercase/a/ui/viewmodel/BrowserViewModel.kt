@@ -29,6 +29,8 @@ import androidx.lifecycle.application
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -222,10 +224,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         tabs.forEach { tab ->
             geckoManager.flushSessionStateIfOpen(tab.id)
-            val liveState = geckoManager.getSessionStateString(tab.id)
-            if (liveState != null) {
-                tabManager.saveTabStateSync(tab.id, liveState)
-            }
+            geckoManager.saveTabStateOffMainThread(tab.id)
 
             val isProtectedMedia = allowBackground && geckoManager.isTabProtectedMedia(tab.id)
             if (isProtectedMedia) {
@@ -276,7 +275,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         recentlyClosedTabs.clear()
         recentlyClosedTabs.addAll(tabManager.loadRecentlyClosedTabs(newProfileId))
-        trimRecentlyClosedHistory()
+        trimRecentlyClosedHistory(forceSave = false)
 
         // 6. Reload auxiliary data (Apps, History, Settings)
         apps.clear()
@@ -793,7 +792,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         if (field == BrowserSettingField.CLOSED_TAB_HISTORY_SIZE) {
-            trimRecentlyClosedHistory()
+            trimRecentlyClosedHistory(forceSave = false)
         }
     }
 
@@ -834,7 +833,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 isEnabledMaterialYou = d.IS_ENABLED_MATERIAL_YOU
             )
         }
-        trimRecentlyClosedHistory()
+        trimRecentlyClosedHistory(forceSave = false)
     }
 
     private fun saveSettingsToPrefs(profileId: String, settings: BrowserSettings) {
@@ -1644,9 +1643,27 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         return lastTabId
     }
 
+    private var pendingTrimJob: Job? = null
+
     private fun enforceLiveSessionLimit() {
         val activeId = activeTab?.id ?: return
         geckoManager.touchAndTrimSessions(activeId, _browserSettings.value.memoryUsage)
+    }
+
+    private fun scheduleLiveSessionTrim() {
+        pendingTrimJob?.cancel()
+        val activeId = activeTab?.id ?: return
+        geckoManager.touchSession(activeId)
+        val mem = _browserSettings.value.memoryUsage
+        if (geckoManager.sessionPoolSize > geckoManager.maxSessionsFor(mem, true) + 2) {
+            geckoManager.trimToLimit(mem, activeId)
+        } else {
+            pendingTrimJob = viewModelScope.launch {
+                // let flushSessionState IPC complete for leaving tab before evicting
+                delay(120.milliseconds)
+                geckoManager.trimToLimit(_browserSettings.value.memoryUsage, activeTab?.id)
+            }
+        }
     }
 
     private fun saveRecentlyClosedTabs() {
@@ -1655,31 +1672,41 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun trimRecentlyClosedHistory() {
+    private fun trimRecentlyClosedHistory(forceSave: Boolean = true) {
         val limit = _browserSettings.value.closedTabHistorySize.toInt().coerceAtLeast(0)
+        var trimmed = false
         while (recentlyClosedTabs.size > limit) {
             val dropped = recentlyClosedTabs.removeAt(0)
             geckoManager.clearSavedState(dropped.id)
+            trimmed = true
         }
-        saveRecentlyClosedTabs()
+        if (forceSave || trimmed) {
+            saveRecentlyClosedTabs()
+        }
     }
 
     private fun snapshotStateBeforeClose(tab: Tab) {
-        geckoManager.flushSessionStateIfOpen(tab.id)
-        val stateStr = geckoManager.getSessionStateString(tab.id)
-            ?: tab.savedState
-            ?: tabManager.loadTabState(tab.id)
-        if (stateStr != null) {
-            tabManager.saveTabStateAsync(tab.id, stateStr)
+        if (geckoManager.peekSession(tab.id) != null) {
+            geckoManager.flushAndCloseSession(tab)
+        } else if (geckoManager.getSessionState(tab.id) != null) {
+            geckoManager.saveTabStateOffMainThread(tab.id, clearFromCacheAfterWrite = true)
+        } else {
+            val fallbackStr = tab.savedState ?: tabManager.loadTabState(tab.id)
+            if (fallbackStr != null) {
+                tabManager.saveTabStateAsync(tab.id, fallbackStr)
+            }
+            geckoManager.clearStateCacheEntry(tab.id)
         }
-        geckoManager.clearStateCacheEntry(tab.id)
     }
 
     private val tabStateSaveJobs = mutableMapOf<Long, Job>()
 
     fun scheduleSaveTabState(tabId: Long) {
-        val stateStr = geckoManager.getSessionStateString(tabId) ?: return
-        tabManager.saveTabStateAsync(tabId, stateStr)
+        tabStateSaveJobs[tabId]?.cancel()
+        tabStateSaveJobs[tabId] = viewModelScope.launch {
+            delay(400.milliseconds)
+            geckoManager.saveTabStateOffMainThread(tabId)
+        }
     }
 
     fun flushLiveTabStatesToDisk() {
@@ -1712,7 +1739,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
             recentlyClosedTabs.clear()
             recentlyClosedTabs.addAll(tabManager.loadRecentlyClosedTabs(activeProfileId.value))
-            trimRecentlyClosedHistory()
+            trimRecentlyClosedHistory(forceSave = false)
 
             _activeTabIndex.value =
                 tabManager.getActiveTabIndex(activeProfileId.value).coerceAtLeast(0)
@@ -1773,7 +1800,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             _activeTabIndex.value = newIndex
 
             geckoManager.activeTabId = newlyActiveId
-            enforceLiveSessionLimit()
+            scheduleLiveSessionTrim()
 
             updateUI { it.copy(inspectingTabId = newlyActiveId) }
 
@@ -1894,7 +1921,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         _activeTabIndex.value = insertIndex
         geckoManager.activeTabId = engineId
-        enforceLiveSessionLimit()
+        scheduleLiveSessionTrim()
 
         updateUI { it.copy(inspectingTabId = newTab.id) }
         syncActiveTabLoadingState()
@@ -1924,7 +1951,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             tabs[newIndex] = tabs[newIndex].copy(state = TabState.ACTIVE)
 
             geckoManager.activeTabId = tabToReopen.id
-            enforceLiveSessionLimit()
+            scheduleLiveSessionTrim()
 
             syncActiveTabLoadingState()
             saveRecentlyClosedTabs()
@@ -1972,7 +1999,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             tabs[insertIndex] = tabs[insertIndex].copy(state = TabState.ACTIVE)
 
             geckoManager.activeTabId = clonedTab.id
-            enforceLiveSessionLimit()
+            scheduleLiveSessionTrim()
 
             updateUI { it.copy(isTabDataPanelVisible = false) }
             syncActiveTabLoadingState()
@@ -2063,29 +2090,36 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         // archive background tabs first and active tab last so reopen restores active tab first
         val currentActive = activeTab
         val orderedTabs = tabs.filter { it.id != currentActive?.id } + listOfNotNull(currentActive)
-        orderedTabs.forEach { tab ->
-            geckoManager.flushSessionStateIfOpen(tab.id)
-            val stateStr = geckoManager.getSessionStateString(tab.id)
-                ?: tab.savedState
-                ?: tabManager.loadTabState(tab.id)
-            if (stateStr != null) {
-                tabManager.saveTabStateSync(tab.id, stateStr)
+
+        viewModelScope.launch {
+            orderedTabs
+                .filter { geckoManager.peekSession(it.id)?.isOpen == true }
+                .map { tab -> async { geckoManager.flushSessionStateAwait(tab.id, 150L) } }
+                .awaitAll()
+
+            orderedTabs.forEach { tab ->
+                val stateStr = geckoManager.getSessionStateString(tab.id)
+                    ?: tab.savedState
+                    ?: tabManager.loadTabState(tab.id)
+                if (stateStr != null) {
+                    tabManager.saveTabStateSync(tab.id, stateStr)
+                }
+                geckoManager.clearStateCacheEntry(tab.id)
+                geckoManager.closeSession(tab)
+                recentlyClosedTabs.add(tab)
             }
-            geckoManager.clearStateCacheEntry(tab.id)
-            geckoManager.closeSession(tab)
-            recentlyClosedTabs.add(tab)
-        }
 
-        val limit = _browserSettings.value.closedTabHistorySize.toInt().coerceAtLeast(0)
-        while (recentlyClosedTabs.size > limit) {
-            val dropped = recentlyClosedTabs.removeAt(0)
-            geckoManager.clearSavedState(dropped.id)
-        }
-        tabManager.saveRecentlyClosedTabsSync(activeProfileId.value, recentlyClosedTabs.toList())
+            val limit = _browserSettings.value.closedTabHistorySize.toInt().coerceAtLeast(0)
+            while (recentlyClosedTabs.size > limit) {
+                val dropped = recentlyClosedTabs.removeAt(0)
+                geckoManager.clearSavedState(dropped.id)
+            }
+            tabManager.saveRecentlyClosedTabsSync(activeProfileId.value, recentlyClosedTabs.toList())
 
-        tabs.clear()
-        tabManager.clearOpenTabs(activeProfileId.value)
-        onExitApp()
+            tabs.clear()
+            tabManager.clearOpenTabs(activeProfileId.value)
+            onExitApp()
+        }
     }
 
     val closeActiveTab = { onExitApp: () -> Unit ->

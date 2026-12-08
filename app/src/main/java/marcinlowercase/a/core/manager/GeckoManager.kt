@@ -85,9 +85,16 @@ import android.graphics.drawable.BitmapDrawable
 import coil.Coil
 import coil.request.ImageRequest
 import coil.request.SuccessResult
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Collections
 import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import kotlin.time.Duration.Companion.milliseconds
 
 private const val UBLOCK_ID = "uBlock0@raymondhill.net"
@@ -198,7 +205,12 @@ class GeckoManager(private val context: Context) {
         GeckoRuntime.create(context, settings)
     }
     private val tabManager = TabManager(context)
-    private val stateCache = mutableMapOf<Long, GeckoSession.SessionState>()
+    private val stateIoDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+    private val stateIoScope = CoroutineScope(SupervisorJob() + stateIoDispatcher)
+    private val stateCache = ConcurrentHashMap<Long, GeckoSession.SessionState>()
+    private val pendingPersistStates = ConcurrentHashMap<Long, GeckoSession.SessionState>()
+    private val dirtyStateTabIds = ConcurrentHashMap.newKeySet<Long>()
+    private val flushAckMap = ConcurrentHashMap<Long, CompletableDeferred<Unit>>()
     private val pendingRestoreStates = mutableMapOf<GeckoSession, GeckoSession.SessionState>()
     private val sessionsAwaitingRestorePaint = mutableSetOf<GeckoSession>()
     private val closedSessions = Collections.newSetFromMap(WeakHashMap<GeckoSession, Boolean>())
@@ -248,15 +260,150 @@ class GeckoManager(private val context: Context) {
         return loadedOrRestoredSessionIds.add(tabId)
     }
 
+    fun touchSession(tabId: Long) {
+        activeTabId = tabId
+        if (sessionPool.containsKey(tabId)) {
+            touchLiveSession(tabId)
+        }
+    }
+
     fun clearSavedState(tabId: Long) {
         stateCache.remove(tabId)
+        pendingPersistStates.remove(tabId)
+        dirtyStateTabIds.remove(tabId)
         loadedOrRestoredSessionIds.remove(tabId)
         tabManager.deleteTabState(tabId)
     }
 
     fun clearStateCacheEntry(tabId: Long) {
         stateCache.remove(tabId)
+        pendingPersistStates.remove(tabId)
+        dirtyStateTabIds.remove(tabId)
         loadedOrRestoredSessionIds.remove(tabId)
+    }
+
+    fun saveTabStateOffMainThread(tabId: Long, clearFromCacheAfterWrite: Boolean = false) {
+        val shouldClear = clearFromCacheAfterWrite && !sessionPool.containsKey(tabId)
+        val state = if (shouldClear) {
+            stateCache.remove(tabId)
+        } else {
+            stateCache[tabId]
+        } ?: return
+
+        pendingPersistStates[tabId] = state
+        stateIoScope.launch {
+            try {
+                tabManager.saveTabStateSync(tabId, state.toString())
+                if (stateCache[tabId] === state || !stateCache.containsKey(tabId)) {
+                    dirtyStateTabIds.remove(tabId)
+                }
+            } catch (_: Exception) {
+            } finally {
+                pendingPersistStates.remove(tabId, state)
+            }
+        }
+    }
+
+    suspend fun flushSessionStateAwait(tabId: Long, timeoutMs: Long = 150L) {
+        val session = sessionPool[tabId] ?: return
+        if (!session.isOpen || isSessionAwaitingRestorePaint(session)) return
+        val ack = CompletableDeferred<Unit>()
+        flushAckMap[tabId] = ack
+        try {
+            session.flushSessionState()
+            withTimeoutOrNull(timeoutMs) { ack.await() }
+        } catch (_: Exception) {
+        } finally {
+            flushAckMap.remove(tabId, ack)
+        }
+    }
+
+    fun flushAndCloseSession(tab: Tab) {
+        liveSessionStack.remove(tab.id)
+        loadedOrRestoredSessionIds.remove(tab.id)
+        engineManagedSessionIds.remove(tab.id)
+        val sessionToClose = sessionPool.remove(tab.id)
+        if (sessionToClose == null) {
+            saveTabStateOffMainThread(tab.id, clearFromCacheAfterWrite = true)
+            return
+        }
+
+        if (!sessionToClose.isOpen || isSessionAwaitingRestorePaint(sessionToClose)) {
+            closedSessions.add(sessionToClose)
+            cleanupMediaTrackingForSession(sessionToClose)
+            sessionProfileMap.remove(sessionToClose)
+            sessionPageTitleMap.remove(sessionToClose)
+            sessionUrlMap.remove(sessionToClose)
+            if (sessionToClose == activeMediaGeckoSession ||
+                sessionToClose == activeSilentVideoSession ||
+                sessionToClose == currentFullscreenSession
+            ) {
+                if (sessionToClose == activeMediaGeckoSession) {
+                    activeGeckoMediaSession = null
+                    activeMediaGeckoSession = null
+                }
+                if (sessionToClose == activeSilentVideoSession) activeSilentVideoSession = null
+                if (sessionToClose == currentFullscreenSession) currentFullscreenSession = null
+                if (!promoteFallbackMediaSessionIfAny(sessionToClose) &&
+                    activeMediaGeckoSession == null &&
+                    activeSilentVideoSession == null &&
+                    currentFullscreenSession == null
+                ) {
+                    activeMediaProfileId = null
+                    context.stopService(Intent(context, MediaPlaybackService::class.java))
+                }
+            }
+            if (sessionToClose.isOpen) {
+                sessionToClose.close()
+            }
+            saveTabStateOffMainThread(tab.id, clearFromCacheAfterWrite = true)
+            return
+        }
+
+        // wait briefly for flushSessionState IPC before closing so recent history is saved
+        val ack = CompletableDeferred<Unit>()
+        flushAckMap[tab.id] = ack
+        try {
+            sessionToClose.flushSessionState()
+        } catch (_: Exception) {
+            flushAckMap.remove(tab.id, ack)
+            ack.complete(Unit)
+        }
+        MainScope().launch {
+            try {
+                withTimeoutOrNull(150L) { ack.await() }
+            } finally {
+                flushAckMap.remove(tab.id, ack)
+                closedSessions.add(sessionToClose)
+                cleanupMediaTrackingForSession(sessionToClose)
+                sessionProfileMap.remove(sessionToClose)
+                sessionPageTitleMap.remove(sessionToClose)
+                sessionUrlMap.remove(sessionToClose)
+                if (sessionToClose == activeMediaGeckoSession ||
+                    sessionToClose == activeSilentVideoSession ||
+                    sessionToClose == currentFullscreenSession
+                ) {
+                    if (sessionToClose == activeMediaGeckoSession) {
+                        activeGeckoMediaSession = null
+                        activeMediaGeckoSession = null
+                    }
+                    if (sessionToClose == activeSilentVideoSession) activeSilentVideoSession = null
+                    if (sessionToClose == currentFullscreenSession) currentFullscreenSession = null
+                    if (!promoteFallbackMediaSessionIfAny(sessionToClose) &&
+                        activeMediaGeckoSession == null &&
+                        activeSilentVideoSession == null &&
+                        currentFullscreenSession == null
+                    ) {
+                        activeMediaProfileId = null
+                        context.stopService(Intent(context, MediaPlaybackService::class.java))
+                    }
+                }
+                if (sessionToClose.isOpen) {
+                    sessionToClose.close()
+                }
+                saveTabStateOffMainThread(tab.id, clearFromCacheAfterWrite = true)
+            }
+        }
     }
 
     fun flushSessionStateIfOpen(tabId: Long) {
@@ -271,9 +418,8 @@ class GeckoManager(private val context: Context) {
 
     fun flushAndPersistTabState(tabId: Long) {
         flushSessionStateIfOpen(tabId)
-        val state = stateCache[tabId]
-        if (state != null) {
-            tabManager.saveTabStateAsync(tabId, state.toString())
+        if (dirtyStateTabIds.contains(tabId)) {
+            saveTabStateOffMainThread(tabId)
         }
     }
 
@@ -289,9 +435,17 @@ class GeckoManager(private val context: Context) {
     }
 
     fun flushStateCacheToDisk() {
-        val snapshot = stateCache.entries.toList()
-        snapshot.forEach { (tabId, state) ->
-            tabManager.saveTabStateSync(tabId, state.toString())
+        val dirtyIds = dirtyStateTabIds.toList()
+        dirtyIds.forEach { tabId ->
+            val state = stateCache[tabId] ?: pendingPersistStates[tabId]
+            if (state != null) {
+                tabManager.saveTabStateSync(tabId, state.toString())
+                if (stateCache[tabId] === state) {
+                    dirtyStateTabIds.remove(tabId)
+                }
+            } else {
+                dirtyStateTabIds.remove(tabId)
+            }
         }
     }
 
@@ -460,10 +614,7 @@ class GeckoManager(private val context: Context) {
     private fun evictSession(tabId: Long): Boolean {
         liveSessionStack.remove(tabId)
         loadedOrRestoredSessionIds.remove(tabId)
-        val cachedState = stateCache.remove(tabId)
-        if (cachedState != null) {
-            tabManager.saveTabStateSync(tabId, cachedState.toString())
-        }
+        saveTabStateOffMainThread(tabId, clearFromCacheAfterWrite = true)
 
         val sessionToClose = sessionPool.remove(tabId) ?: return false
         closedSessions.add(sessionToClose)
@@ -1344,8 +1495,9 @@ class GeckoManager(private val context: Context) {
         sessionProfileMap[session] = tab.profileId
 
         // defer restoreState until session is open and delegates are attached
-        val cachedState = stateCache[tab.id]
+        val cachedState = stateCache[tab.id] ?: pendingPersistStates[tab.id]
         if (cachedState != null) {
+            stateCache[tab.id] = cachedState
             pendingRestoreStates[session] = cachedState
             loadedOrRestoredSessionIds.add(tab.id)
         } else {
@@ -1382,8 +1534,12 @@ class GeckoManager(private val context: Context) {
             (pendingRestoreStates.containsKey(session) || sessionsAwaitingRestorePaint.contains(session))
     }
 
+    fun getSessionState(tabId: Long): GeckoSession.SessionState? {
+        return stateCache[tabId] ?: pendingPersistStates[tabId]
+    }
+
     fun getSessionStateString(tabId: Long): String? {
-        val state = stateCache[tabId] ?: return null
+        val state = getSessionState(tabId) ?: return null
         return state.toString()
     }
 
@@ -1400,7 +1556,7 @@ class GeckoManager(private val context: Context) {
         engineManagedSessionIds.remove(tabId)
         liveSessionStack.remove(tabId)
         loadedOrRestoredSessionIds.remove(tabId)
-        stateCache[tabId]?.let { tabManager.saveTabStateSync(tabId, it.toString()) }
+        saveTabStateOffMainThread(tabId)
         cleanupMediaTrackingForSession(session)
         if (session == activeMediaGeckoSession || session == activeSilentVideoSession || session == currentFullscreenSession) {
             if (session == activeMediaGeckoSession) {
@@ -1430,7 +1586,7 @@ class GeckoManager(private val context: Context) {
         engineManagedSessionIds.remove(tabId)
         liveSessionStack.remove(tabId)
         loadedOrRestoredSessionIds.remove(tabId)
-        stateCache[tabId]?.let { tabManager.saveTabStateSync(tabId, it.toString()) }
+        saveTabStateOffMainThread(tabId)
         val session = sessionPool.remove(tabId)
         if (session != null) {
             closedSessions.add(session)
@@ -2830,6 +2986,8 @@ class GeckoManager(private val context: Context) {
                 }
                 // save state to restore every session state change
                 stateCache[eventTabId] = state
+                dirtyStateTabIds.add(eventTabId)
+                flushAckMap.remove(eventTabId)?.complete(Unit)
 
                 onSessionStateChangeFun(eventTabId, session, state)
             }
