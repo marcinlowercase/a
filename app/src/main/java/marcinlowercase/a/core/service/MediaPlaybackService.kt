@@ -83,14 +83,14 @@ class MediaPlaybackService : Service() {
             setReferenceCounted(false)
         }
 
-        val activityIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        val activityIntent = Intent(this, marcinlowercase.a.LauncherActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
             putExtra("FROM_MEDIA_CONTROL", true)
         }
 
         val pendingIntent = PendingIntent.getActivity(
             this, 0, activityIntent,
-            PendingIntent.FLAG_IMMUTABLE
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         mediaSession = MediaSessionCompat(this, "BrowserMedia").apply {
@@ -190,14 +190,36 @@ class MediaPlaybackService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
-        (applicationContext as? CustomApplication)?.geckoManager?.stopAllMediaImmediate()
-        releasePlaybackLocksImmediate()
-        mediaSession?.isActive = false
-        mediaSession?.release()
-        mediaSession = null
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
-        exitProcess(0)
+        val gm = (applicationContext as? CustomApplication)?.geckoManager
+        val removedClassName = rootIntent?.component?.className
+        val mediaTabId = gm?.getActiveMediaTabId()
+        val mediaHostClassName = MainActivity.findHostActivityClassNameForTab(mediaTabId)
+
+        if (removedClassName != null && mediaHostClassName != null && removedClassName != mediaHostClassName) {
+            // another window was swiped away while media keeps playing in its own window
+            return
+        }
+
+        if (MainActivity.hasOtherLiveInstanceByClassName(removedClassName)) {
+            if (mediaTabId != null) {
+                gm?.forceKillSession(mediaTabId)
+            }
+            releasePlaybackLocksImmediate()
+            mediaSession?.isActive = false
+            mediaSession?.release()
+            mediaSession = null
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        } else {
+            gm?.stopAllMediaImmediate()
+            releasePlaybackLocksImmediate()
+            mediaSession?.isActive = false
+            mediaSession?.release()
+            mediaSession = null
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            exitProcess(0)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

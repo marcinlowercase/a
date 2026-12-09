@@ -118,8 +118,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     //region PWA Logic
 
     val isStandaloneMode = mutableStateOf(false)
+    val isPipIsolatedMode = mutableStateOf(false)
     val pwaTab = mutableStateOf<Tab?>(null)
     val pwaProfileId = mutableStateOf("")
+
+    fun ownsTab(tabId: Long): Boolean {
+        return if (isStandaloneMode.value) {
+            pwaTab.value?.id == tabId
+        } else {
+            tabs.any { it.id == tabId }
+        }
+    }
 
 
     fun initPwa(url: String, targetProfileId: String) {
@@ -252,8 +261,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        tabManager.saveTabs(activeProfileId.value, tabs.toList(), _activeTabIndex.value)
-        tabManager.saveRecentlyClosedTabsSync(activeProfileId.value, recentlyClosedTabs.toList())
+        if (!isPipIsolatedMode.value) {
+            tabManager.saveTabs(activeProfileId.value, tabs.toList(), _activeTabIndex.value)
+            tabManager.saveRecentlyClosedTabsSync(activeProfileId.value, recentlyClosedTabs.toList())
+        }
 
         // reset domain tracking so switching profiles does not copy across profiles
         lastObservedTabId = null
@@ -287,12 +298,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         siteSettings.clear()
         siteSettings.putAll(siteSettingsManager.loadSettings(newProfileId))
 
-        // 7. Reload Tabs for the NEW profile
+        // reload tabs for the new profile
         val loadedTabs = tabManager.loadTabs(newProfileId, null)
         tabs.clear()
         tabs.addAll(loadedTabs)
 
         _activeTabIndex.value = tabManager.getActiveTabIndex(newProfileId).coerceAtLeast(0)
+        activeTab?.id?.let { reclaimPipTabIfActive(it) }
         geckoManager.activeTabId = activeTab?.id
         enforceLiveSessionLimit()
 
@@ -347,6 +359,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun moveInspectedTabToNextProfile() {
         val tabToMove = currentInspectingTab ?: return
+        reclaimPipTabIfActive(tabToMove.id)
+        if (geckoManager.consumeTabReclaimedFromPip(tabToMove.id) != null) {
+            geckoManager.peekSession(tabToMove.id)?.takeIf { it.isOpen }?.exitFullScreen()
+        }
         val currentProfileIdStr = activeProfileId.value
 
         // 1. Determine Target Profile
@@ -1667,7 +1683,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun saveRecentlyClosedTabs() {
-        if (!isStandaloneMode.value) {
+        if (!isStandaloneMode.value && !isPipIsolatedMode.value) {
             tabManager.saveRecentlyClosedTabsAsync(activeProfileId.value, recentlyClosedTabs.toList())
         }
     }
@@ -1686,6 +1702,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun snapshotStateBeforeClose(tab: Tab) {
+        if (isPipIsolatedMode.value) {
+            geckoManager.unmarkPipIsolatedTab(tab.id)
+            geckoManager.closeSession(tab)
+            return
+        }
         if (geckoManager.peekSession(tab.id) != null) {
             geckoManager.flushAndCloseSession(tab)
         } else if (geckoManager.getSessionState(tab.id) != null) {
@@ -1714,7 +1735,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         saveJob = null
         tabStateSaveJobs.values.forEach { it.cancel() }
         tabStateSaveJobs.clear()
-        if (!isStandaloneMode.value) {
+        if (!isStandaloneMode.value && !isPipIsolatedMode.value) {
             if (tabs.isNotEmpty()) {
                 tabManager.saveTabs(
                     activeProfileId.value,
@@ -1731,9 +1752,240 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         geckoManager.flushStateCacheToDisk()
     }
 
+    fun detachOtherTabsForNewInstance(
+        preferredVideoTabId: Long? = null,
+        hasIncomingIntentUrl: Boolean = false
+    ) {
+        if (isStandaloneMode.value || isPipIsolatedMode.value) return
+        val videoTab = preferredVideoTabId?.let { id -> tabs.find { it.id == id } }
+            ?: activeTab
+            ?: return
+        val videoIndex = tabs.indexOfFirst { it.id == videoTab.id }.coerceAtLeast(0)
+        val profileId = videoTab.profileId
+
+        saveJob?.cancel()
+        saveJob = null
+        profileManager.saveActiveProfileId(profileId)
+
+        val transientMap = mutableMapOf<Long, marcinlowercase.a.MainActivity.TabTransientSnapshot>()
+        tabs.forEach { tab ->
+            transientMap[tab.id] = marcinlowercase.a.MainActivity.TabTransientSnapshot(
+                canGoBack = tab.canGoBack,
+                canGoForward = tab.canGoForward,
+                errorState = tab.errorState
+            )
+            if (tab.id != videoTab.id) {
+                tabStateSaveJobs.remove(tab.id)?.cancel()
+                loadingTabIds.remove(tab.id)
+                geckoManager.flushAndPersistTabState(tab.id)
+                geckoManager.pauseSessionIfExists(tab.id)
+            }
+        }
+        marcinlowercase.a.MainActivity.storePendingTabTransientStates(transientMap)
+
+        val newInstanceTabs = tabs.map { it.copy(state = TabState.BACKGROUND) }.toMutableList()
+        if (newInstanceTabs.size > 1) {
+            val nextActiveIndex = if (videoIndex > 0) videoIndex - 1 else 1
+            newInstanceTabs[nextActiveIndex] = newInstanceTabs[nextActiveIndex].copy(state = TabState.ACTIVE)
+            tabManager.saveTabs(profileId, newInstanceTabs, nextActiveIndex, commit = true)
+        } else if (hasIncomingIntentUrl) {
+            tabManager.saveTabs(profileId, newInstanceTabs, 0, commit = true)
+        } else {
+            val defaultUrl = _browserSettings.value.defaultUrl.ifBlank { "about:blank" }
+            val fallbackTab = Tab(
+                id = nextUniqueTabId(),
+                profileId = profileId,
+                currentURL = defaultUrl,
+                state = TabState.ACTIVE
+            )
+            newInstanceTabs.add(fallbackTab)
+            tabManager.saveTabs(profileId, newInstanceTabs, 1, commit = true)
+        }
+
+        tabManager.saveRecentlyClosedTabsSync(profileId, recentlyClosedTabs.toList())
+        recentlyClosedTabs.clear()
+
+        isPipIsolatedMode.value = true
+        geckoManager.registerPipIsolatedTab(videoTab.id)
+        tabs.clear()
+        tabs.add(videoTab.copy(state = TabState.ACTIVE))
+        _activeTabIndex.value = 0
+        updateUI { it.copy(inspectingTabId = videoTab.id) }
+        syncActiveTabLoadingState()
+    }
+
+    private fun reclaimPipTabIfActive(tabId: Long) {
+        if (isStandaloneMode.value || isPipIsolatedMode.value) return
+        val reclaimed = marcinlowercase.a.MainActivity.reclaimPipTabFromOtherInstances(tabId) ?: return
+        val idx = tabs.indexOfFirst { it.id == tabId }
+        if (idx != -1) {
+            val latest = reclaimed.tab
+            tabs[idx] = tabs[idx].copy(
+                currentURL = latest.currentURL,
+                currentTitle = latest.currentTitle,
+                currentFaviconUrl = latest.currentFaviconUrl,
+                faviconCache = latest.faviconCache,
+                canGoBack = latest.canGoBack,
+                canGoForward = latest.canGoForward,
+                errorState = latest.errorState
+            )
+        }
+        geckoManager.markTabReclaimedFromPip(tabId, reclaimed.wasPlaying)
+    }
+
+    fun syncExternalTabSnapshot(latest: Tab) {
+        if (isStandaloneMode.value || isPipIsolatedMode.value) return
+        val idx = tabs.indexOfFirst { it.id == latest.id }
+        if (idx != -1) {
+            val current = tabs[idx]
+            tabs[idx] = current.copy(
+                currentURL = latest.currentURL,
+                currentTitle = latest.currentTitle,
+                currentFaviconUrl = latest.currentFaviconUrl,
+                faviconCache = latest.faviconCache,
+                canGoBack = latest.canGoBack,
+                canGoForward = latest.canGoForward,
+                errorState = latest.errorState
+            )
+            saveTabs()
+        }
+    }
+
+    fun releaseStateForMergeIntoPipInstance(): marcinlowercase.a.MainActivity.ReleasedBrowserState {
+        saveJob?.cancel()
+        saveJob = null
+        tabStateSaveJobs.values.forEach { it.cancel() }
+        tabStateSaveJobs.clear()
+
+        val profileId = activeProfileId.value
+        tabs.forEach { tab ->
+            loadingTabIds.remove(tab.id)
+            geckoManager.flushAndPersistTabState(tab.id)
+            if (!geckoManager.isTabProtectedMedia(tab.id)) {
+                geckoManager.pauseSessionIfExists(tab.id)
+            }
+        }
+        val tabsSnapshot = tabs.toList()
+        val closedSnapshot = recentlyClosedTabs.toList()
+        tabManager.saveTabs(profileId, tabsSnapshot, _activeTabIndex.value, commit = true)
+        tabManager.saveRecentlyClosedTabsSync(profileId, closedSnapshot)
+        geckoManager.flushStateCacheToDisk()
+
+        return marcinlowercase.a.MainActivity.ReleasedBrowserState(
+            profileId = profileId,
+            tabs = tabsSnapshot,
+            recentlyClosedTabs = closedSnapshot
+        )
+    }
+
+    fun mergeFromFullBrowserInstance(releasedState: marcinlowercase.a.MainActivity.ReleasedBrowserState?) {
+        if (!isPipIsolatedMode.value) return
+        val videoTab = activeTab ?: return
+        val targetProfileId = videoTab.profileId
+
+        geckoManager.unmarkPipIsolatedTab(videoTab.id)
+        isPipIsolatedMode.value = false
+        profileManager.saveActiveProfileId(targetProfileId)
+
+        val (sourceTabs, sourceClosed) = if (releasedState != null && releasedState.profileId == targetProfileId) {
+            releasedState.tabs to releasedState.recentlyClosedTabs
+        } else {
+            tabManager.loadTabs(targetProfileId, null).toList() to
+                tabManager.loadRecentlyClosedTabs(targetProfileId).toList()
+        }
+
+        val mergedTabs = sourceTabs.map { tab ->
+            if (tab.id == videoTab.id) {
+                videoTab.copy(state = TabState.ACTIVE)
+            } else {
+                tab.copy(state = TabState.BACKGROUND)
+            }
+        }.toMutableList()
+
+        if (mergedTabs.none { it.id == videoTab.id }) {
+            mergedTabs.add(videoTab.copy(state = TabState.ACTIVE))
+        }
+
+        val videoIndex = mergedTabs.indexOfFirst { it.id == videoTab.id }.coerceAtLeast(0)
+
+        recentlyClosedTabs.clear()
+        recentlyClosedTabs.addAll(sourceClosed)
+        trimRecentlyClosedHistory(forceSave = false)
+
+        tabs.clear()
+        tabs.addAll(mergedTabs)
+        _activeTabIndex.value = videoIndex
+
+        geckoManager.activeTabId = videoTab.id
+        enforceLiveSessionLimit()
+        updateUI { it.copy(inspectingTabId = videoTab.id) }
+        syncActiveTabLoadingState()
+        tabManager.saveTabs(targetProfileId, tabs.toList(), videoIndex, commit = true)
+        tabManager.saveRecentlyClosedTabsSync(targetProfileId, recentlyClosedTabs.toList())
+    }
+
+    fun promoteFromIsolatedToFullBrowser() {
+        if (!isPipIsolatedMode.value) return
+        val existingTabs = tabs.toList()
+        existingTabs.forEach { geckoManager.unmarkPipIsolatedTab(it.id) }
+        isPipIsolatedMode.value = false
+
+        val targetProfileId = profileManager.getActiveProfileId()
+        if (activeProfileId.value != targetProfileId) {
+            lastObservedTabId = null
+            lastObservedDomain = null
+            lastObservedSharpMode = SharpMode.ROUND
+            otherProfileMediaModes[activeProfileId.value] = _browserSettings.value.mediaControlMode
+            otherProfileMediaModes.remove(targetProfileId)
+            activeProfileId.value = targetProfileId
+            setupPrefsListener(targetProfileId)
+            _browserSettings.value = loadSettingsFromPrefs(targetProfileId)
+            geckoManager.setAdBlockEnabled(_browserSettings.value.isAdBlockEnabled)
+            apps.clear()
+            apps.addAll(appManager.loadApps(targetProfileId))
+            visitedUrlMap.clear()
+            visitedUrlMap.putAll(visitedUrlManager.loadUrlMap(targetProfileId))
+            siteSettings.clear()
+            siteSettings.putAll(siteSettingsManager.loadSettings(targetProfileId))
+        }
+
+        val loadedTabs = tabManager.loadTabs(targetProfileId, null)
+        marcinlowercase.a.MainActivity.applyPendingTabTransientStates(loadedTabs)
+
+        existingTabs.forEach { oldTab ->
+            if (oldTab.profileId == targetProfileId && loadedTabs.none { it.id == oldTab.id }) {
+                loadedTabs.add(oldTab.copy(state = TabState.BACKGROUND))
+            } else if (loadedTabs.none { it.id == oldTab.id }) {
+                geckoManager.closeSession(oldTab)
+            }
+        }
+
+        recentlyClosedTabs.clear()
+        recentlyClosedTabs.addAll(tabManager.loadRecentlyClosedTabs(targetProfileId))
+        trimRecentlyClosedHistory(forceSave = false)
+
+        tabs.clear()
+        tabs.addAll(loadedTabs)
+        val loadedActiveIndex = tabManager.getActiveTabIndex(targetProfileId)
+            .coerceIn(0, (tabs.size - 1).coerceAtLeast(0))
+        _activeTabIndex.value = loadedActiveIndex
+        tabs.forEachIndexed { idx, tab ->
+            tabs[idx] = tab.copy(state = if (idx == loadedActiveIndex) TabState.ACTIVE else TabState.BACKGROUND)
+        }
+
+        activeTab?.id?.let { reclaimPipTabIfActive(it) }
+        geckoManager.activeTabId = activeTab?.id
+        enforceLiveSessionLimit()
+        updateUI { it.copy(inspectingTabId = activeTab?.id) }
+        sessionRefreshTrigger.intValue++
+        syncActiveTabLoadingState()
+        saveTabs()
+    }
+
     val initializeTabs = { initialUrl: String? ->
         if (!isInitialized) {
             val loadedTabs = tabManager.loadTabs(activeProfileId.value, initialUrl)
+            marcinlowercase.a.MainActivity.applyPendingTabTransientStates(loadedTabs)
             tabs.clear()
             tabs.addAll(loadedTabs)
 
@@ -1751,6 +2003,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             val activeClosedIdsSnapshot = recentlyClosedTabs.map { it.id }
             val activeProfileSnapshot = activeProfileId.value
             val profilesSnapshot = profiles.toList()
+            val protectedPipIds = geckoManager.getPipIsolatedTabIds()
             viewModelScope.launch(Dispatchers.IO) {
                 val validIds = profilesSnapshot.flatMap { profile ->
                     val openIds = if (profile.id == activeProfileSnapshot) {
@@ -1764,7 +2017,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         tabManager.loadRecentlyClosedTabs(profile.id).map { it.id }
                     }
                     openIds + closedIds
-                }.toSet()
+                }.toSet() + protectedPipIds
                 tabManager.pruneOrphanTabStates(validIds)
             }
         }
@@ -1792,6 +2045,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
 
             val newlyActiveId = tabs[newIndex].id
+            reclaimPipTabIfActive(newlyActiveId)
             if (consumeTabNeedsReload(newlyActiveId)) {
                 tabs[newIndex] = tabs[newIndex].copy(errorState = null)
                 geckoManager.forceKillSession(newlyActiveId)
@@ -2013,6 +2267,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             val indexToClose = tabs.indexOf(tabToClose)
             val wasActive = (indexToClose == _activeTabIndex.value)
 
+            if (!isPipIsolatedMode.value) {
+                marcinlowercase.a.MainActivity.finishIsolatedPipWindowForTab(tabToClose.id)
+            }
             tabStateSaveJobs.remove(tabToClose.id)?.cancel()
             loadingTabIds.remove(tabToClose.id)
             snapshotStateBeforeClose(tabToClose)
@@ -2027,6 +2284,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 val nextIndex = (indexToClose - 1).coerceAtLeast(0)
                 if (tabs.isNotEmpty()) {
                     _activeTabIndex.value = nextIndex
+                    reclaimPipTabIfActive(tabs[nextIndex].id)
                     tabs[nextIndex] = tabs[nextIndex].copy(state = TabState.ACTIVE)
                 }
             } else if (indexToClose < _activeTabIndex.value) {
@@ -2046,6 +2304,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
             if (indexToClose != -1) {
                 if (tabs.size > 1) {
+                    if (!isPipIsolatedMode.value) {
+                        marcinlowercase.a.MainActivity.finishIsolatedPipWindowForTab(tabToClose.id)
+                    }
                     tabStateSaveJobs.remove(tabToClose.id)?.cancel()
                     loadingTabIds.remove(tabToClose.id)
                     snapshotStateBeforeClose(tabToClose)
@@ -2061,6 +2322,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     if (wasActive) {
                         val nextTabIndex = (indexToClose - 1).coerceAtLeast(0)
                         _activeTabIndex.value = nextTabIndex
+                        reclaimPipTabIfActive(tabs[nextTabIndex].id)
                         tabs[nextTabIndex] = tabs[nextTabIndex].copy(state = TabState.ACTIVE)
                         updateUI { it.copy(inspectingTabId = tabs[nextTabIndex].id) }
                     } else {
@@ -2087,6 +2349,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         tabStateSaveJobs.clear()
         loadingTabIds.clear()
 
+        if (isPipIsolatedMode.value) {
+            tabs.toList().forEach { tab ->
+                geckoManager.unmarkPipIsolatedTab(tab.id)
+                geckoManager.closeSession(tab)
+            }
+            tabs.clear()
+            onExitApp()
+            return
+        }
+
         // archive background tabs first and active tab last so reopen restores active tab first
         val currentActive = activeTab
         val orderedTabs = tabs.filter { it.id != currentActive?.id } + listOfNotNull(currentActive)
@@ -2098,6 +2370,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 .awaitAll()
 
             orderedTabs.forEach { tab ->
+                marcinlowercase.a.MainActivity.finishIsolatedPipWindowForTab(tab.id)
                 val stateStr = geckoManager.getSessionStateString(tab.id)
                     ?: tab.savedState
                     ?: tabManager.loadTabState(tab.id)
@@ -2128,6 +2401,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (tabs.size > 1 && indexToRemove in tabs.indices) {
             val tabToRemove = tabs[indexToRemove]
 
+            if (!isPipIsolatedMode.value) {
+                marcinlowercase.a.MainActivity.finishIsolatedPipWindowForTab(tabToRemove.id)
+            }
             tabStateSaveJobs.remove(tabToRemove.id)?.cancel()
             loadingTabIds.remove(tabToRemove.id)
             snapshotStateBeforeClose(tabToRemove)
@@ -2140,6 +2416,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
             val nextTabIndex = (indexToRemove - 1).coerceAtLeast(0)
             _activeTabIndex.value = nextTabIndex
+            reclaimPipTabIfActive(tabs[nextTabIndex].id)
             tabs[nextTabIndex] = tabs[nextTabIndex].copy(state = TabState.ACTIVE)
 
             geckoManager.activeTabId = tabs[nextTabIndex].id
@@ -2158,6 +2435,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             val tabsToClose = tabs.filter { it.id != currentActiveTab.id }
 
             tabsToClose.forEach { tab ->
+                marcinlowercase.a.MainActivity.finishIsolatedPipWindowForTab(tab.id)
                 tabStateSaveJobs.remove(tab.id)?.cancel()
                 snapshotStateBeforeClose(tab)
                 recentlyClosedTabs.add(tab)
@@ -2225,6 +2503,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         onActiveDomainChanged(tabId, siteSettingsManager.getDomain(newTab.currentURL))
                     }
                     tabs[index] = newTab
+                    if (isPipIsolatedMode.value) {
+                        marcinlowercase.a.MainActivity.syncIsolatedTabToOtherInstances(newTab)
+                    }
                     saveTabs()
                 }
             }
@@ -2232,11 +2513,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
     private var saveJob: Job? = null
     val saveTabs = {
-        saveJob?.cancel()
-        saveJob = viewModelScope.launch(Dispatchers.IO) {
-            delay(500.milliseconds) // Wait for rapid events (like redirects) to finish
-            // Clean, regular save. PWA tabs don't exist in this list anymore!
-            tabManager.saveTabs(activeProfileId.value, tabs.toList(), _activeTabIndex.value)
+        if (!isStandaloneMode.value && !isPipIsolatedMode.value) {
+            saveJob?.cancel()
+            saveJob = viewModelScope.launch(Dispatchers.IO) {
+                delay(500.milliseconds) // wait for rapid events like redirects to finish
+                tabManager.saveTabs(activeProfileId.value, tabs.toList(), _activeTabIndex.value)
+            }
         }
     }
 

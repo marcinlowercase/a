@@ -9,7 +9,14 @@ class DispatcherActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val browserIntent = Intent(this, MainActivity::class.java).apply {
+        val isPwa = intent?.getBooleanExtra("is_pwa", false) == true
+        val targetClass = if (isPwa) {
+            MainActivity.resolveTargetForStandaloneLaunch()
+        } else {
+            MainActivity.resolveTargetForBrowserLaunch(intent?.dataString)
+        }
+
+        val browserIntent = Intent(this, targetClass).apply {
             action = intent?.action ?: Intent.ACTION_VIEW
 
             // 1. Preserve both data URI and MIME type (e.g. application/pdf)

@@ -138,6 +138,8 @@ import kotlinx.coroutines.withContext
 import marcinlowercase.a.core.constant.generic_location_permission
 import marcinlowercase.a.core.constant.google_drive_access_permission
 import marcinlowercase.a.core.constant.leave_site_permission
+import android.app.AppOpsManager
+import android.os.Process
 import marcinlowercase.a.core.data_class.ConfirmationDialogState
 import marcinlowercase.a.core.data_class.CustomPermissionRequest
 import marcinlowercase.a.core.data_class.DownloadItem
@@ -206,16 +208,377 @@ import kotlin.time.Duration.Companion.milliseconds
 
 //region Composable
 
-class MainActivity : ComponentActivity() {
+open class MainActivity : ComponentActivity() {
+
+    data class TabTransientSnapshot(
+        val canGoBack: Boolean,
+        val canGoForward: Boolean,
+        val errorState: ErrorState?
+    )
+
+    data class ReclaimedPipTabInfo(
+        val tab: Tab,
+        val wasPlaying: Boolean
+    )
+
+    data class ReleasedBrowserState(
+        val profileId: String,
+        val tabs: List<Tab>,
+        val recentlyClosedTabs: List<Tab>
+    )
 
     companion object {
         // keeps track of the one allowed full browser window globally
         var currentFullBrowserInstance: java.lang.ref.WeakReference<MainActivity>? = null
+        private val activeInstances = mutableListOf<java.lang.ref.WeakReference<MainActivity>>()
+        private val pendingTabTransientStates = mutableMapOf<Long, TabTransientSnapshot>()
+
         const val ACTION_PIP_PREV_TRACK = "marcinlowercase.a.PIP_PREV_TRACK"
         const val ACTION_PIP_PREV_5 = "marcinlowercase.a.PIP_PREV_5"
         const val ACTION_PIP_PLAY_PAUSE = "marcinlowercase.a.PIP_PLAY_PAUSE"
         const val ACTION_PIP_NEXT_5 = "marcinlowercase.a.PIP_NEXT_5"
         const val ACTION_PIP_NEXT_TRACK = "marcinlowercase.a.PIP_NEXT_TRACK"
+
+        private fun pruneDeadInstances(): List<MainActivity> {
+            val iter = activeInstances.iterator()
+            val alive = mutableListOf<MainActivity>()
+            while (iter.hasNext()) {
+                val inst = iter.next().get()
+                if (inst == null || inst.isDestroyed) {
+                    iter.remove()
+                } else {
+                    alive.add(inst)
+                }
+            }
+            return alive
+        }
+
+        fun registerInstance(activity: MainActivity) {
+            pruneDeadInstances()
+            activeInstances.removeAll { it.get() === activity }
+            activeInstances.add(java.lang.ref.WeakReference(activity))
+        }
+
+        fun unregisterInstance(activity: MainActivity) {
+            activeInstances.removeAll { it.get() == null || it.get() === activity }
+        }
+
+        fun findLiveInstance(clazz: Class<out MainActivity>): MainActivity? {
+            return pruneDeadInstances().firstOrNull {
+                it.javaClass == clazz && !it.isFinishing && !it.isDestroyed
+            }
+        }
+
+        fun isActivityInPip(activity: MainActivity?): Boolean {
+            return activity != null &&
+                !activity.isFinishing &&
+                !activity.isDestroyed &&
+                (activity.isPipMode || activity.isInPictureInPictureMode || activity.isEnteringPip)
+        }
+
+        fun hasAnyActivityInPip(): Boolean {
+            return pruneDeadInstances().any { isActivityInPip(it) }
+        }
+
+        fun hasOtherLiveInstance(exclude: Activity): Boolean {
+            return pruneDeadInstances().any {
+                it !== exclude && !it.isFinishing && !it.isDestroyed && !it.isReclaimingPipTab && !it.isClosingIsolatedPipWindow && !it.isMergingIntoOtherInstance
+            }
+        }
+
+        fun hasOtherLiveInstanceByClassName(excludeClassName: String?): Boolean {
+            return pruneDeadInstances().any {
+                it.javaClass.name != excludeClassName && !it.isFinishing && !it.isDestroyed && !it.isReclaimingPipTab && !it.isClosingIsolatedPipWindow && !it.isMergingIntoOtherInstance
+            }
+        }
+
+        fun hasAnyLiveInstance(): Boolean {
+            return pruneDeadInstances().any { !it.isFinishing && !it.isDestroyed && !it.isClosingIsolatedPipWindow && !it.isMergingIntoOtherInstance }
+        }
+
+        fun isTabOwnedByOtherInstance(tabId: Long, exclude: MainActivity): Boolean {
+            return pruneDeadInstances().any {
+                it !== exclude && !it.isFinishing && !it.isDestroyed && !it.isReclaimingPipTab && !it.isClosingIsolatedPipWindow && !it.isMergingIntoOtherInstance && it.ownsTab(tabId)
+            }
+        }
+
+        fun findOtherFullBrowserForMerge(exclude: MainActivity): MainActivity? {
+            return pruneDeadInstances().firstOrNull {
+                it !== exclude &&
+                    !it.isFinishing &&
+                    !it.isDestroyed &&
+                    !it.isStandaloneWindow() &&
+                    !it.isPipIsolatedWindow() &&
+                    !it.isReclaimingPipTab &&
+                    !it.isClosingIsolatedPipWindow &&
+                    !it.isMergingIntoOtherInstance
+            }
+        }
+
+        fun findHostActivityClassNameForTab(tabId: Long?): String? {
+            if (tabId == null) return null
+            return pruneDeadInstances().firstOrNull {
+                !it.isFinishing && !it.isDestroyed && it.ownsTab(tabId)
+            }?.javaClass?.name
+        }
+
+        fun dispatchCloseTabToOwner(tabId: Long) {
+            val owner = pruneDeadInstances().firstOrNull {
+                !it.isFinishing && !it.isDestroyed && it.ownsTab(tabId)
+            } ?: return
+            owner.runOnUiThread {
+                owner.closeOwnedTab(tabId)
+            }
+        }
+
+        fun reclaimPipTabFromOtherInstances(tabId: Long): ReclaimedPipTabInfo? {
+            val owner = pruneDeadInstances().firstOrNull {
+                !it.isFinishing && !it.isDestroyed && it.isPipIsolatedWindow() && it.ownsTab(tabId)
+            } ?: return null
+            return owner.releasePipTabForHandoff(tabId)
+        }
+
+        fun finishIsolatedPipWindowForTab(tabId: Long) {
+            val owner = pruneDeadInstances().firstOrNull {
+                !it.isFinishing && !it.isDestroyed && it.isPipIsolatedWindow() && it.ownsTab(tabId)
+            } ?: return
+            owner.finishIsolatedPipWindow(forceCloseSession = true)
+        }
+
+        fun syncIsolatedTabToOtherInstances(latestTab: Tab) {
+            pruneDeadInstances().forEach { inst ->
+                if (!inst.isFinishing && !inst.isDestroyed && !inst.isPipIsolatedWindow() && !inst.isStandaloneWindow()) {
+                    inst.applyExternalTabSnapshot(latestTab)
+                }
+            }
+        }
+
+        fun storePendingTabTransientStates(states: Map<Long, TabTransientSnapshot>) {
+            pendingTabTransientStates.clear()
+            pendingTabTransientStates.putAll(states)
+        }
+
+        fun applyPendingTabTransientStates(tabs: List<Tab>) {
+            if (pendingTabTransientStates.isEmpty()) return
+            tabs.forEach { tab ->
+                pendingTabTransientStates.remove(tab.id)?.let { snap ->
+                    tab.canGoBack = snap.canGoBack
+                    tab.canGoForward = snap.canGoForward
+                    tab.errorState = snap.errorState
+                }
+            }
+            pendingTabTransientStates.clear()
+        }
+
+        fun resolveTargetForMediaControl(activeMediaTabId: Long?): Class<out MainActivity> {
+            if (activeMediaTabId != null) {
+                val host = pruneDeadInstances().firstOrNull {
+                    !it.isFinishing && !it.isDestroyed && it.ownsTab(activeMediaTabId)
+                }
+                if (host != null) return host.javaClass
+            }
+            return resolveTargetForBrowserLaunch(null)
+        }
+
+        fun resolveTargetForNotificationClick(): Class<out MainActivity> {
+            val currentFull = currentFullBrowserInstance?.get()
+            if (currentFull != null && !currentFull.isFinishing && !currentFull.isDestroyed && !isActivityInPip(currentFull)) {
+                return currentFull.javaClass
+            }
+            val fallback = pruneDeadInstances().firstOrNull {
+                !it.isFinishing && !it.isDestroyed && !isActivityInPip(it) && !it.isPipIsolatedWindow()
+            }
+            if (fallback != null) return fallback.javaClass
+            return resolveTargetForBrowserLaunch(null)
+        }
+
+        fun resolveTargetForStandaloneLaunch(): Class<out MainActivity> {
+            val inst1 = findLiveInstance(MainActivity::class.java)
+            return if (isActivityInPip(inst1)) SecondaryBrowserActivity::class.java else MainActivity::class.java
+        }
+
+        fun resolveTargetForBrowserLaunch(initialIntentUrl: String?): Class<out MainActivity> {
+            val inst1 = findLiveInstance(MainActivity::class.java)
+            val inst2 = findLiveInstance(SecondaryBrowserActivity::class.java)
+
+            val inst1InPip = isActivityInPip(inst1)
+            val inst2InPip = isActivityInPip(inst2)
+
+            val hasIncomingIntentUrl = !initialIntentUrl.isNullOrBlank()
+
+            if (inst1InPip) {
+                if (inst1 != null && !inst1.isStandaloneWindow() && !inst1.isPipIsolatedWindow()) {
+                    inst1.detachOtherTabsForNewInstance(hasIncomingIntentUrl)
+                }
+                if (inst2 != null && inst2.isPipIsolatedWindow() && !inst2InPip) {
+                    inst2.promoteFromIsolatedToFullBrowser()
+                }
+                return SecondaryBrowserActivity::class.java
+            }
+
+            if (inst2InPip) {
+                if (inst2 != null && !inst2.isStandaloneWindow() && !inst2.isPipIsolatedWindow()) {
+                    inst2.detachOtherTabsForNewInstance(hasIncomingIntentUrl)
+                }
+                if (inst1 != null && inst1.isPipIsolatedWindow() && !inst1InPip) {
+                    inst1.promoteFromIsolatedToFullBrowser()
+                }
+                return MainActivity::class.java
+            }
+
+            if (inst2 != null && !inst2.isPipIsolatedWindow()) {
+                return SecondaryBrowserActivity::class.java
+            }
+            if (inst1 != null && !inst1.isPipIsolatedWindow()) {
+                return MainActivity::class.java
+            }
+            if (inst1 == null) {
+                return MainActivity::class.java
+            }
+            return SecondaryBrowserActivity::class.java
+        }
+    }
+
+    private val mediaPlaybackListener: () -> Unit = {
+        runOnUiThread {
+            if (isCurrentlyFullscreen || isInPictureInPictureMode) {
+                updatePipParams(isCurrentlyFullscreen)
+            }
+        }
+    }
+
+    fun isStandaloneWindow(): Boolean {
+        val viewModel: BrowserViewModel by viewModels()
+        return viewModel.isStandaloneMode.value
+    }
+
+    fun isPipIsolatedWindow(): Boolean {
+        val viewModel: BrowserViewModel by viewModels()
+        return viewModel.isPipIsolatedMode.value
+    }
+
+    fun ownsTab(tabId: Long): Boolean {
+        val viewModel: BrowserViewModel by viewModels()
+        return viewModel.ownsTab(tabId)
+    }
+
+    fun closeOwnedTab(tabId: Long) {
+        val viewModel: BrowserViewModel by viewModels()
+        viewModel.closeTabById(tabId)
+    }
+
+    var isReclaimingPipTab by mutableStateOf(false)
+    var isClosingIsolatedPipWindow by mutableStateOf(false)
+    var isMergingIntoOtherInstance by mutableStateOf(false)
+
+    fun applyExternalTabSnapshot(latestTab: Tab) {
+        val viewModel: BrowserViewModel by viewModels()
+        viewModel.syncExternalTabSnapshot(latestTab)
+    }
+
+    fun detachOtherTabsForNewInstance(hasIncomingIntentUrl: Boolean = false) {
+        val viewModel: BrowserViewModel by viewModels()
+        val mediaTabId = viewModel.geckoManager.getActiveMediaTabId()
+        viewModel.detachOtherTabsForNewInstance(mediaTabId, hasIncomingIntentUrl)
+    }
+
+    fun promoteFromIsolatedToFullBrowser() {
+        val viewModel: BrowserViewModel by viewModels()
+        viewModel.promoteFromIsolatedToFullBrowser()
+    }
+
+    fun releaseAllTabsForMergeAndFinish(): ReleasedBrowserState {
+        val viewModel: BrowserViewModel by viewModels()
+        isMergingIntoOtherInstance = true
+        val state = viewModel.releaseStateForMergeIntoPipInstance()
+        activeGeckoView?.releaseSession()
+        finishAndRemoveTask()
+        return state
+    }
+
+    fun mergeBackFromFullBrowserInstance() {
+        val viewModel: BrowserViewModel by viewModels()
+        if (!viewModel.isPipIsolatedMode.value) return
+        val otherBrowser = findOtherFullBrowserForMerge(this)
+        val releasedState = otherBrowser?.releaseAllTabsForMergeAndFinish()
+        viewModel.mergeFromFullBrowserInstance(releasedState)
+        currentFullBrowserInstance = java.lang.ref.WeakReference(this)
+    }
+
+    fun releasePipTabForHandoff(tabId: Long): ReclaimedPipTabInfo? {
+        val viewModel: BrowserViewModel by viewModels()
+        val tab = viewModel.tabs.firstOrNull { it.id == tabId } ?: return null
+        val gm = (application as CustomApplication).geckoManager
+        val wasPlaying = !gm.isTabMediaPaused(tabId)
+        val session = gm.peekSession(tabId)
+
+        isReclaimingPipTab = true
+        gm.setPipMode(false, session)
+        gm.sendVideoCommandForTab(tabId, "exit_fullscreen_speed")
+        gm.unmarkPipIsolatedTab(tabId)
+
+        activeGeckoView?.releaseSession()
+        viewModel.isPipIsolatedMode.value = false
+
+        isCurrentlyFullscreen = false
+        isEnteringPip = false
+        wasInPipMode = false
+        isPipMode = false
+        updatePipParams(false)
+        finishAndRemoveTask()
+        return ReclaimedPipTabInfo(tab, wasPlaying)
+    }
+
+    fun finishIsolatedPipWindow(forceCloseSession: Boolean = false) {
+        if (isFinishing || isDestroyed || isReclaimingPipTab || isClosingIsolatedPipWindow) return
+        val viewModel: BrowserViewModel by viewModels()
+        if (!viewModel.isPipIsolatedMode.value) return
+        val gm = (application as CustomApplication).geckoManager
+        isClosingIsolatedPipWindow = true
+        isCurrentlyFullscreen = false
+        isEnteringPip = false
+        wasInPipMode = false
+        isPipMode = false
+        updatePipParams(false)
+        val ownedTabs = viewModel.tabs.toList()
+        viewModel.isPipIsolatedMode.value = false
+        activeGeckoView?.releaseSession()
+        ownedTabs.forEach { tab ->
+            gm.setPipMode(false, gm.peekSession(tab.id))
+            gm.unmarkPipIsolatedTab(tab.id)
+            if (!forceCloseSession && isTabOwnedByOtherInstance(tab.id, this)) {
+                gm.flushAndPersistTabState(tab.id)
+                gm.peekSession(tab.id)?.let { s ->
+                    if (s.isOpen) {
+                        s.exitFullScreen()
+                        s.setActive(false)
+                    }
+                }
+            } else {
+                gm.closeSession(tab)
+            }
+        }
+        finishAndRemoveTask()
+    }
+
+    private fun isSystemPipAllowed(): Boolean {
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return false
+        val appOps = getSystemService(APP_OPS_SERVICE) as? AppOpsManager ?: return true
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            appOps.unsafeCheckOpNoThrow(
+                AppOpsManager.OPSTR_PICTURE_IN_PICTURE,
+                Process.myUid(),
+                packageName
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            appOps.checkOpNoThrow(
+                AppOpsManager.OPSTR_PICTURE_IN_PICTURE,
+                Process.myUid(),
+                packageName
+            )
+        }
+        return mode == AppOpsManager.MODE_ALLOWED
     }
 
     val newUrlFromIntent = MutableStateFlow<String?>(null)
@@ -404,6 +767,7 @@ class MainActivity : ComponentActivity() {
 
 
         super.onCreate(savedInstanceState)
+        registerInstance(this)
 //        val isPwa = intent?.getBooleanExtra("is_pwa", false) == true
 //        val isClonedBrowser = intent?.getBooleanExtra("is_cloned_browser", false) == true
 
@@ -455,13 +819,7 @@ class MainActivity : ComponentActivity() {
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
 
-        (application as CustomApplication).geckoManager.onMediaPlaybackStateChanged = {
-            runOnUiThread {
-                if (isCurrentlyFullscreen || isInPictureInPictureMode) {
-                    updatePipParams(isCurrentlyFullscreen)
-                }
-            }
-        }
+        (application as CustomApplication).geckoManager.addMediaPlaybackStateListener(mediaPlaybackListener)
 
         val startupViewModel: BrowserViewModel by viewModels()
         if (startupViewModel.browserSettings.value.isFullscreenMode) {
@@ -491,26 +849,46 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        if (isReclaimingPipTab || isClosingIsolatedPipWindow || isMergingIntoOtherInstance) return
         val viewModel: BrowserViewModel by viewModels()
         if (isInPictureInPictureMode
             || isPipMode || isEnteringPip
         ) return
-        if (!viewModel.isStandaloneMode.value) {
+        if (!viewModel.isStandaloneMode.value && !viewModel.isPipIsolatedMode.value) {
             viewModel.flushLiveTabStatesToDisk()
         }
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        (application as CustomApplication).geckoManager.onMediaPlaybackStateChanged = null
+        unregisterInstance(this)
+        val gm = (application as CustomApplication).geckoManager
+        gm.removeMediaPlaybackStateListener(mediaPlaybackListener)
         try {
             unregisterReceiver(pipActionReceiver)
         } catch (_: Exception) {
         }
-        // clean up the highlander reference and stop active media if this instance is destroyed natively
         if (currentFullBrowserInstance?.get() == this) {
             currentFullBrowserInstance = null
-            (application as CustomApplication).geckoManager.stopAllMediaImmediate()
+        }
+        if (!isChangingConfigurations && !isReclaimingPipTab && !isClosingIsolatedPipWindow && !isMergingIntoOtherInstance) {
+            val viewModel: BrowserViewModel by viewModels()
+            viewModel.tabs.toList().forEach { tab ->
+                if (!isTabOwnedByOtherInstance(tab.id, this)) {
+                    gm.unmarkPipIsolatedTab(tab.id)
+                    gm.closeSession(tab)
+                }
+            }
+            if (viewModel.isStandaloneMode.value) {
+                viewModel.pwaTab.value?.let { pwa ->
+                    if (!isTabOwnedByOtherInstance(pwa.id, this)) {
+                        gm.closeSession(pwa)
+                    }
+                }
+            }
+            if (!hasAnyLiveInstance()) {
+                gm.stopAllMediaImmediate()
+            }
         }
     }
 
@@ -662,9 +1040,15 @@ class MainActivity : ComponentActivity() {
             viewModel.isStandaloneMode.value = false
         }
 
-        if (!viewModel.isStandaloneMode.value) {
+        if (!viewModel.isStandaloneMode.value && !viewModel.isPipIsolatedMode.value) {
             val oldInstance = currentFullBrowserInstance?.get()
-            if (oldInstance != null && oldInstance != this@MainActivity) {
+            if (oldInstance != null &&
+                oldInstance != this@MainActivity &&
+                !oldInstance.isFinishing &&
+                !oldInstance.isDestroyed &&
+                !isActivityInPip(oldInstance) &&
+                !oldInstance.isPipIsolatedWindow()
+            ) {
                 Log.i(
                     "MultiWindow",
                     "Killing old full browser instance to prevent state collision!"
@@ -673,28 +1057,21 @@ class MainActivity : ComponentActivity() {
                     val caller = oldInstance.callingActivity
                     Log.i("marcCloned", "caller ${caller?.packageName}")
                     if (caller != null) {
-                        // 1. It is a Cloned Browser sitting on a Shell App!
-                        // We shoot a "Kill" Intent down to the exact Shell App that spawned it.
-                        // CLEAR_TOP instantly incinerates the Cloned Browser sitting above it.
-                        // SINGLE_TOP wakes up the Shell App so it can call finishAndRemoveTask().
                         val killIntent = Intent()
 
                         killIntent.component = caller
                         killIntent.putExtra("kill_shell", true)
                         killIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
 
-                        // Fire the missile from the current foreground window!
                         startActivity(killIntent)
                     } else {
-                        // 2. It is the Original Browser. It owns its own task.
-                        // We can safely obliterate it directly!
                         oldInstance.finishAndRemoveTask()
                     }
                 } catch (e: Exception) {
                     e.printStackTrace()
                 }
             }
-            // Crown this window as the new active Full Browser
+            // crown this window as the new active full browser
             currentFullBrowserInstance = java.lang.ref.WeakReference(this@MainActivity)
         }
     }
@@ -714,17 +1091,20 @@ class MainActivity : ComponentActivity() {
 
     private val pipActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            if (!isInPictureInPictureMode && !isPipMode) return
             val gm = (application as CustomApplication).geckoManager
+            val viewModel: BrowserViewModel by viewModels()
+            val tabId = viewModel.activeTab?.id
             when (intent?.action) {
-                ACTION_PIP_PREV_TRACK -> gm.sendVideoCommand("prev_track")
-                ACTION_PIP_PREV_5 -> gm.sendVideoCommand("prev_5")
+                ACTION_PIP_PREV_TRACK -> gm.sendVideoCommandForTab(tabId, "prev_track")
+                ACTION_PIP_PREV_5 -> gm.sendVideoCommandForTab(tabId, "prev_5")
                 ACTION_PIP_PLAY_PAUSE -> {
-                    if (gm.isActiveMediaSessionPaused) gm.sendVideoCommand("play")
-                    else gm.sendVideoCommand("pause")
+                    if (gm.isTabMediaPaused(tabId)) gm.sendVideoCommandForTab(tabId, "play")
+                    else gm.sendVideoCommandForTab(tabId, "pause")
                 }
 
-                ACTION_PIP_NEXT_5 -> gm.sendVideoCommand("next_5")
-                ACTION_PIP_NEXT_TRACK -> gm.sendVideoCommand("next_track")
+                ACTION_PIP_NEXT_5 -> gm.sendVideoCommandForTab(tabId, "next_5")
+                ACTION_PIP_NEXT_TRACK -> gm.sendVideoCommandForTab(tabId, "next_track")
             }
         }
     }
@@ -748,7 +1128,7 @@ class MainActivity : ComponentActivity() {
 
         val viewModel: BrowserViewModel by viewModels()
         val gm = (application as CustomApplication).geckoManager
-        val isPaused = gm.isActiveMediaSessionPaused
+        val isPaused = gm.isTabMediaPaused(viewModel.activeTab?.id)
         val stepSec = gm.mediaSeekStepSeconds.toInt().coerceIn(1, 60)
 
         return viewModel.browserSettings.value.getPipActionList().map { action ->
@@ -852,7 +1232,7 @@ class MainActivity : ComponentActivity() {
         val viewModel: BrowserViewModel by viewModels()
         val allowBackground = viewModel.browserSettings.value.isEnabledBackgroundPlayback
 
-        if (isCurrentlyFullscreen && allowBackground) {
+        if (isCurrentlyFullscreen && allowBackground && isSystemPipAllowed()) {
             // cancel any in-progress touch on geckoview so hold-to-2x does not stick during swipe home
             activeGeckoView?.let { gv ->
                 val now = android.os.SystemClock.uptimeMillis()
@@ -862,7 +1242,7 @@ class MainActivity : ComponentActivity() {
                 cancelEvent.recycle()
             }
 
-            viewModel.geckoManager.setPipMode(true)
+            viewModel.geckoManager.setPipMode(true, activeGeckoView?.session)
             isEnteringPip = true
 
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
@@ -888,9 +1268,10 @@ class MainActivity : ComponentActivity() {
         newConfig: android.content.res.Configuration
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (isReclaimingPipTab || isClosingIsolatedPipWindow || isMergingIntoOtherInstance) return
         val viewModel: BrowserViewModel by viewModels()
         isPipMode = isInPictureInPictureMode
-        viewModel.geckoManager.setPipMode(isInPictureInPictureMode)
+        viewModel.geckoManager.setPipMode(isInPictureInPictureMode, activeGeckoView?.session)
 
         if (isInPictureInPictureMode) {
             wasInPipMode = true
@@ -914,10 +1295,18 @@ class MainActivity : ComponentActivity() {
                         isMediaControlPanelVisible = false
                     )
                 }
-                viewModel.geckoManager.setNotificationPlayPauseHidden(true)
-                viewModel.geckoManager.sendVideoCommand("pause")
-                viewModel.geckoManager.sendVideoCommand("exit_fullscreen_speed")
+                viewModel.geckoManager.setNotificationPlayPauseHidden(true, activeGeckoView?.session)
+                viewModel.geckoManager.sendVideoCommandForTab(viewModel.activeTab?.id, "pause")
+                viewModel.geckoManager.sendVideoCommandForTab(viewModel.activeTab?.id, "exit_fullscreen_speed")
                 updateVideoAspectRatio(16, 9)
+                if (viewModel.isPipIsolatedMode.value) {
+                    finishIsolatedPipWindow()
+                }
+            } else if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
+                viewModel.isPipIsolatedMode.value &&
+                !wasPipDismissed
+            ) {
+                mergeBackFromFullBrowserInstance()
             }
             if (isCurrentlyFullscreen) {
                 requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -932,17 +1321,28 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        val viewModel: BrowserViewModel by viewModels()
         if (!isInPictureInPictureMode) {
+            val wasThisActivityInPip = wasInPipMode || isPipMode || isEnteringPip
             isEnteringPip = false
             wasInPipMode = false
             val gm = (application as CustomApplication).geckoManager
-            gm.setPipMode(false)
-            gm.setNotificationPlayPauseHidden(false)
+            if (wasThisActivityInPip) {
+                gm.setPipMode(false, activeGeckoView?.session)
+                gm.setNotificationPlayPauseHidden(false, activeGeckoView?.session)
+            } else if (!hasAnyActivityInPip()) {
+                gm.setPipMode(false)
+                gm.setNotificationPlayPauseHidden(false)
+            }
+            if (viewModel.isPipIsolatedMode.value && !wasPipDismissed && !isReclaimingPipTab && !isClosingIsolatedPipWindow) {
+                mergeBackFromFullBrowserInstance()
+            }
         }
     }
 
     override fun onPause() {
         super.onPause()
+        if (isReclaimingPipTab || isClosingIsolatedPipWindow || isMergingIntoOtherInstance) return
 
         hideKeyboardAndClearFocus()
 
@@ -950,14 +1350,14 @@ class MainActivity : ComponentActivity() {
         val isScreenOn = powerManager?.isInteractive ?: true
         val gm = (application as CustomApplication).geckoManager
         val viewModel: BrowserViewModel by viewModels()
-        if (!viewModel.isStandaloneMode.value) {
+        if (!viewModel.isStandaloneMode.value && !viewModel.isPipIsolatedMode.value) {
             gm.flushOpenSessionStates()
         }
         val allowBackground = viewModel.browserSettings.value.isEnabledBackgroundPlayback
 
-        if (isCurrentlyFullscreen && allowBackground && isScreenOn && !isFinishing && !isInPictureInPictureMode && !isPipMode) {
+        if (isCurrentlyFullscreen && allowBackground && isScreenOn && !isFinishing && !isInPictureInPictureMode && !isPipMode && isSystemPipAllowed()) {
             isEnteringPip = true
-            gm.setPipMode(true)
+            gm.setPipMode(true, activeGeckoView?.session)
         }
 
         if (isInPictureInPictureMode || isEnteringPip) {
@@ -1024,6 +1424,9 @@ fun BrowserScreen(
     val isFirstModeLoad = settings.isFirstLoadForMode(uiState.value.windowMode)
 
     viewModel.initializeTabs(initialIntentUrl)
+    if (mainActivity.isReclaimingPipTab || mainActivity.isClosingIsolatedPipWindow || mainActivity.isMergingIntoOtherInstance || viewModel.activeTab == null) {
+        return
+    }
     val activeTabIndex by viewModel.activeTabIndex.collectAsState()
 
     //endregion
@@ -1747,6 +2150,12 @@ fun BrowserScreen(
         }
 
     }
+    val exitWindowCleanly = {
+        activity.finishAndRemoveTask()
+        if (!MainActivity.hasOtherLiveInstance(activity)) {
+            exitProcess(0)
+        }
+    }
     val handleCloseInspectedTab = {
         val tabToClose = viewModel.currentInspectingTab
         if (tabToClose != null && viewModel.tabs.indexOf(tabToClose) > -1) {
@@ -1754,8 +2163,7 @@ fun BrowserScreen(
                 message = R.string.confirm_close_tab,
                 onConfirm = {
                     viewModel.closeInspectedTab {
-                        activity.finishAndRemoveTask()
-                        exitProcess(0)
+                        exitWindowCleanly()
                     }
                 }
             )
@@ -1763,8 +2171,7 @@ fun BrowserScreen(
     }
     val closeAllTabs = {
         viewModel.closeAllTabsAndExit {
-            activity.finishAndRemoveTask()
-            exitProcess(0)
+            exitWindowCleanly()
         }
     }
     val handleClearInspectedTabData = {
@@ -1798,6 +2205,7 @@ fun BrowserScreen(
                                             viewModel.geckoManager.closeSession(tab)
                                             viewModel.sessionRefreshTrigger.intValue++
                                         } else {
+                                            MainActivity.finishIsolatedPipWindowForTab(tab.id)
                                             viewModel.geckoManager.forceKillSession(tab.id)
                                         }
                                     }
@@ -1996,9 +2404,7 @@ fun BrowserScreen(
             GestureNavAction.CLOSE_TAB -> {
                 viewModel.activeTab?.let { viewModel.setTabLoading(it.id, false) }
                 viewModel.closeActiveTab {
-                    activity.finishAndRemoveTask()
-                    exitProcess(0)
-
+                    exitWindowCleanly()
                 }
             }
 
@@ -2524,6 +2930,7 @@ fun BrowserScreen(
         var hadEnteredPip by remember { mutableStateOf(false) }
 
         LaunchedEffect(isPipMode) {
+            if (mainActivity.isReclaimingPipTab || mainActivity.isClosingIsolatedPipWindow || mainActivity.isMergingIntoOtherInstance) return@LaunchedEffect
             if (isPipMode) {
                 hadEnteredPip = true
                 delay(250.milliseconds)
@@ -2534,10 +2941,11 @@ fun BrowserScreen(
                 lastPipSize = IntSize.Zero
                 if (hadEnteredPip) {
                     hadEnteredPip = false
-                    viewModel.geckoManager.setPipMode(false)
+                    val pipSession = geckoViewRef.value?.session
+                    viewModel.geckoManager.setPipMode(false, pipSession)
                     if (mainActivity.isCurrentlyFullscreen) {
                         delay(150.milliseconds)
-                        viewModel.geckoManager.setPipMode(false)
+                        viewModel.geckoManager.setPipMode(false, pipSession)
                         geckoViewRef.value?.requestLayout()
                     }
                 }
@@ -2929,48 +3337,53 @@ fun BrowserScreen(
                 activeOnHighlight = onHighlightState,
                 activeOffHighlight = offHighlightState,
                 onTitleChangeFun = { eventTabId, _, title ->
-                    val targetTab = viewModel.tabs.find { it.id == eventTabId }
-                        ?: if (viewModel.isStandaloneMode.value && viewModel.pwaTab.value?.id == eventTabId) viewModel.pwaTab.value else null
-                    val tabUrl = targetTab?.currentURL ?: viewModel.activeTab?.currentURL ?: ""
-                    val isPdfTab = tabUrl.substringBefore('?').substringBefore('#')
-                        .endsWith(".pdf", ignoreCase = true)
+                    if (viewModel.ownsTab(eventTabId)) {
+                        val targetTab = viewModel.tabs.find { it.id == eventTabId }
+                            ?: if (viewModel.isStandaloneMode.value && viewModel.pwaTab.value?.id == eventTabId) viewModel.pwaTab.value else null
+                        val tabUrl = targetTab?.currentURL ?: viewModel.activeTab?.currentURL ?: ""
+                        val isPdfTab = tabUrl.substringBefore('?').substringBefore('#')
+                            .endsWith(".pdf", ignoreCase = true)
 
-                    var shouldIgnoreTitle = false
-                    if (isPdfTab) {
-                        val trimmedTitle = title.trim()
-                        val isViewerPlaceholder = trimmedTitle.equals("PDF.js", ignoreCase = true) ||
-                            trimmedTitle.equals("PDF.js viewer", ignoreCase = true)
-                        if (isViewerPlaceholder) {
-                            shouldIgnoreTitle = true
-                        } else {
-                            val fileName = tabUrl.toDomain()
-                            val baseName = fileName.substringBeforeLast('.')
-                            val isFilenameOnly = trimmedTitle.equals(fileName, ignoreCase = true) ||
-                                (baseName.isNotBlank() && trimmedTitle.equals(baseName, ignoreCase = true))
-                            val existingTitle = targetTab?.currentTitle?.trim().orEmpty()
-                            val hasExistingRealTitle = existingTitle.isNotBlank() &&
-                                !existingTitle.equals("PDF.js", ignoreCase = true) &&
-                                !existingTitle.equals("PDF.js viewer", ignoreCase = true) &&
-                                !existingTitle.equals(fileName, ignoreCase = true) &&
-                                !(baseName.isNotBlank() && existingTitle.equals(baseName, ignoreCase = true))
-                            if (isFilenameOnly && hasExistingRealTitle) {
+                        var shouldIgnoreTitle = false
+                        if (isPdfTab) {
+                            val trimmedTitle = title.trim()
+                            val isViewerPlaceholder = trimmedTitle.equals("PDF.js", ignoreCase = true) ||
+                                trimmedTitle.equals("PDF.js viewer", ignoreCase = true)
+                            if (isViewerPlaceholder) {
                                 shouldIgnoreTitle = true
+                            } else {
+                                val fileName = tabUrl.toDomain()
+                                val baseName = fileName.substringBeforeLast('.')
+                                val isFilenameOnly = trimmedTitle.equals(fileName, ignoreCase = true) ||
+                                    (baseName.isNotBlank() && trimmedTitle.equals(baseName, ignoreCase = true))
+                                val existingTitle = targetTab?.currentTitle?.trim().orEmpty()
+                                val hasExistingRealTitle = existingTitle.isNotBlank() &&
+                                    !existingTitle.equals("PDF.js", ignoreCase = true) &&
+                                    !existingTitle.equals("PDF.js viewer", ignoreCase = true) &&
+                                    !existingTitle.equals(fileName, ignoreCase = true) &&
+                                    !(baseName.isNotBlank() && existingTitle.equals(baseName, ignoreCase = true))
+                                if (isFilenameOnly && hasExistingRealTitle) {
+                                    shouldIgnoreTitle = true
+                                }
                             }
                         }
-                    }
 
-                    if (!shouldIgnoreTitle) {
-                        viewModel.updateTabById(eventTabId) { it.copy(currentTitle = title) }
+                        if (!shouldIgnoreTitle) {
+                            viewModel.updateTabById(eventTabId) { it.copy(currentTitle = title) }
 
-                        val url = viewModel.activeTab!!.currentURL
-                        viewModel.addHistory(url, title)
+                            val url = viewModel.activeTab!!.currentURL
+                            viewModel.addHistory(url, title)
+                        }
                     }
                 },
                 onProgressChange = { eventTabId, int ->
-                    viewModel.setTabLoading(eventTabId, int < 100)
+                    if (viewModel.ownsTab(eventTabId)) {
+                        viewModel.setTabLoading(eventTabId, int < 100)
+                    }
                 },
                 onLocationChangeFun = { eventTabId, _, url, _, _ ->
-                    if (eventTabId == viewModel.activeTab!!.id
+                    if (viewModel.ownsTab(eventTabId)
+                        && eventTabId == viewModel.activeTab!!.id
                         && url != null
                         && !url.startsWith("javascript:")
                     ) {
@@ -2985,7 +3398,7 @@ fun BrowserScreen(
                             ) == true
                             val isIncomingDataUri = url.startsWith("data:", ignoreCase = true)
 
-                            // Protect local:// scheme from being overwritten by GeckoView's internal data: URI
+                            // protect local:// scheme from being overwritten by GeckoView internal data uri
                             val rawUrl = if (isCurrentLocal && isIncomingDataUri) {
                                 activeTab.currentURL
                             } else {
@@ -3027,10 +3440,14 @@ fun BrowserScreen(
                     viewModel.scheduleSaveTabState(eventTabId)
                 },
                 onCanGoBackFun = { eventTabId, _, canGoBack ->
-                    viewModel.updateTabById(eventTabId) { it.copy(canGoBack = canGoBack) }
+                    if (viewModel.ownsTab(eventTabId)) {
+                        viewModel.updateTabById(eventTabId) { it.copy(canGoBack = canGoBack) }
+                    }
                 },
                 onCanGoForwardFun = { eventTabId, _, canGoForward ->
-                    viewModel.updateTabById(eventTabId) { it.copy(canGoForward = canGoForward) }
+                    if (viewModel.ownsTab(eventTabId)) {
+                        viewModel.updateTabById(eventTabId) { it.copy(canGoForward = canGoForward) }
+                    }
                 },
                 setPermissionDelegate = { request ->
                     if (request.permissionsToRequest.contains(Manifest.permission.CAMERA) || request.permissionsToRequest.contains(
@@ -3065,81 +3482,81 @@ fun BrowserScreen(
                     }
                 },
                 onPageStartFun = { eventTabId, _, url ->
-                    viewModel.pendingPermissionRequest.value?.let { request ->
-                        // Check if the new URL's host is DIFFERENT from the origin of the permission request.
-                        val newHost = url.toUri().host
-                        val requestHost = request.origin.toUri().host
+                    if (viewModel.ownsTab(eventTabId)) {
+                        viewModel.pendingPermissionRequest.value?.let { request ->
+                            val newHost = url.toUri().host
+                            val requestHost = request.origin.toUri().host
 
-                        if (newHost != requestHost) {
-                            // The user is navigating away, so clear the old permission request.
-                            viewModel.pendingPermissionRequest.value = null
+                            if (newHost != requestHost) {
+                                viewModel.pendingPermissionRequest.value = null
+                            }
                         }
-                    }
 
-                    val tab = viewModel.tabs.find { it.id == eventTabId }
-                    val isGhostBlank =
-                        url == "about:blank" && tab?.currentURL != "about:blank" && !tab?.currentURL.isNullOrBlank()
+                        val tab = viewModel.tabs.find { it.id == eventTabId }
+                        val isGhostBlank =
+                            url == "about:blank" && tab?.currentURL != "about:blank" && !tab?.currentURL.isNullOrBlank()
 
-                    if (!isGhostBlank) {
-                        if (tab?.errorState != null) {
-                            viewModel.updateTabById(eventTabId) { it.copy(errorState = null) }
-                        }
-                    }
-
-                    if (!isGhostBlank) {
-                        viewModel.setTabLoading(eventTabId, true)
-                    }
-
-                    if (eventTabId == viewModel.activeTab!!.id) {
                         if (!isGhostBlank) {
-                            viewModel.jsTopBackgroundColor.value = null
-                            viewModel.jsBottomBackgroundColor.value = null
-
-                            val activeTab = viewModel.activeTab
-                            val isCurrentLocal = activeTab?.currentURL?.startsWith(
-                                "local://",
-                                ignoreCase = true
-                            ) == true
-                            val isIncomingDataUri = url.startsWith("data:", ignoreCase = true)
-
-                            val rawDisplay = if (isCurrentLocal && isIncomingDataUri) {
-                                activeTab.currentURL
-                            } else {
-                                marcinlowercase.a.core.server.LocalAppServer.toVirtualUrl(url)
+                            if (tab?.errorState != null) {
+                                viewModel.updateTabById(eventTabId) { it.copy(errorState = null) }
                             }
+                        }
 
-                            val displayUrl = if (rawDisplay.startsWith(
-                                    marcinlowercase.a.core.server.LocalAppServer.VIRTUAL_SCHEME,
+                        if (!isGhostBlank) {
+                            viewModel.setTabLoading(eventTabId, true)
+                        }
+
+                        if (eventTabId == viewModel.activeTab!!.id) {
+                            if (!isGhostBlank) {
+                                viewModel.jsTopBackgroundColor.value = null
+                                viewModel.jsBottomBackgroundColor.value = null
+
+                                val activeTab = viewModel.activeTab
+                                val isCurrentLocal = activeTab?.currentURL?.startsWith(
+                                    "local://",
                                     ignoreCase = true
-                                )
-                            ) {
-                                marcinlowercase.a.core.server.LocalAppServer.formatForDisplay(
-                                    rawDisplay
-                                )
-                            } else {
-                                rawDisplay.toDomain()
-                            }
+                                ) == true
+                                val isIncomingDataUri = url.startsWith("data:", ignoreCase = true)
 
-                            if (!uiState.value.isFocusOnUrlTextField) {
-                                textFieldState.setTextAndPlaceCursorAtEnd(displayUrl)
+                                val rawDisplay = if (isCurrentLocal && isIncomingDataUri) {
+                                    activeTab.currentURL
+                                } else {
+                                    marcinlowercase.a.core.server.LocalAppServer.toVirtualUrl(url)
+                                }
+
+                                val displayUrl = if (rawDisplay.startsWith(
+                                        marcinlowercase.a.core.server.LocalAppServer.VIRTUAL_SCHEME,
+                                        ignoreCase = true
+                                    )
+                                ) {
+                                    marcinlowercase.a.core.server.LocalAppServer.formatForDisplay(
+                                        rawDisplay
+                                    )
+                                } else {
+                                    rawDisplay.toDomain()
+                                }
+
+                                if (!uiState.value.isFocusOnUrlTextField) {
+                                    textFieldState.setTextAndPlaceCursorAtEnd(displayUrl)
+                                }
                             }
                         }
                     }
-
                 },
                 onPageStopFun = { eventTabId, _, _ ->
-                    viewModel.setTabLoading(eventTabId, false)
-                    if (eventTabId == viewModel.activeTab?.id) {
-                        viewModel.updateUI {
-                            it.copy(isFirstLoadPWA = false)
+                    if (viewModel.ownsTab(eventTabId)) {
+                        viewModel.setTabLoading(eventTabId, false)
+                        if (eventTabId == viewModel.activeTab?.id) {
+                            viewModel.updateUI {
+                                it.copy(isFirstLoadPWA = false)
+                            }
+                            (geckoViewRef.value as? SafeGeckoView)?.wakeCompositor()
+                            sampleTrigger++
                         }
-                        (geckoViewRef.value as? SafeGeckoView)?.wakeCompositor()
-                        sampleTrigger++
                     }
                 },
                 onFaviconChanged = { tabId, faviconUrl ->
-                    if (faviconUrl.isNotBlank()) {
-                        // CRITICAL FIX: Use updateTabById so it cleanly routes to the PWA tab if needed!
+                    if (viewModel.ownsTab(tabId) && faviconUrl.isNotBlank()) {
                         viewModel.updateTabById(tabId) { targetTab ->
                             val newCache = targetTab.faviconCache.toMutableMap().apply {
                                 put(targetTab.currentURL, faviconUrl)
@@ -3197,33 +3614,35 @@ fun BrowserScreen(
                 },
 
                 onLoadErrorFun = { eventTabId, session, uri, error ->
-                    val failingUrl =
-                        uri ?: viewModel.tabs.find { it.id == eventTabId }?.currentURL ?: ""
+                    if (viewModel.ownsTab(eventTabId)) {
+                        val failingUrl =
+                            uri ?: viewModel.tabs.find { it.id == eventTabId }?.currentURL ?: ""
 
-                    viewModel.setTabLoading(eventTabId, false)
+                        viewModel.setTabLoading(eventTabId, false)
 
-                    if (!isAppInForeground) {
-                        // background load failed during doze; reload once user returns to foreground
-                        viewModel.markTabNeedsReload(eventTabId)
-                    } else {
-                        if (session == activeSession) {
-                            if (!uiState.value.isFocusOnUrlTextField) {
-                                textFieldState.setTextAndPlaceCursorAtEnd(failingUrl.toDomain())
+                        if (!isAppInForeground) {
+                            // background load failed during doze; reload once user returns to foreground
+                            viewModel.markTabNeedsReload(eventTabId)
+                        } else {
+                            if (session == activeSession) {
+                                if (!uiState.value.isFocusOnUrlTextField) {
+                                    textFieldState.setTextAndPlaceCursorAtEnd(failingUrl.toDomain())
+                                }
                             }
-                        }
 
-                        val newError = ErrorState(
-                            error = error,
-                            failingUrl = failingUrl
-                        )
-
-                        viewModel.updateTabById(eventTabId) {
-                            it.copy(
-                                errorState = newError,
-                                currentURL = failingUrl,
-                                currentTitle = errorTitle,
-                                currentFaviconUrl = ""
+                            val newError = ErrorState(
+                                error = error,
+                                failingUrl = failingUrl
                             )
+
+                            viewModel.updateTabById(eventTabId) {
+                                it.copy(
+                                    errorState = newError,
+                                    currentURL = failingUrl,
+                                    currentTitle = errorTitle,
+                                    currentFaviconUrl = ""
+                                )
+                            }
                         }
                     }
                 },
@@ -3295,13 +3714,15 @@ fun BrowserScreen(
                     }
                 },
                 onSessionCrash = { crashedId ->
-                    viewModel.setTabLoading(crashedId, false)
-                    if (isAppInForeground && crashedId == viewModel.activeTab?.id) {
-                        viewModel.geckoManager.forceKillSession(crashedId)
-                        viewModel.sessionRefreshTrigger.intValue++
-                    } else {
-                        // defer reload until app returns to foreground or user switches to this tab
-                        viewModel.markTabNeedsReload(crashedId)
+                    if (viewModel.ownsTab(crashedId)) {
+                        viewModel.setTabLoading(crashedId, false)
+                        if (isAppInForeground && crashedId == viewModel.activeTab?.id) {
+                            viewModel.geckoManager.forceKillSession(crashedId)
+                            viewModel.sessionRefreshTrigger.intValue++
+                        } else {
+                            // defer reload until app returns to foreground or user switches to this tab
+                            viewModel.markTabNeedsReload(crashedId)
+                        }
                     }
                 },
                 onChoicePromptFun = { viewModel.choiceState.value = it },
@@ -3313,15 +3734,19 @@ fun BrowserScreen(
                 },
                 onDateTimePromptFun = { viewModel.dateTimeState.value = it },
                 onCloseTabFun = { id ->
-                    if (viewModel.activeTab?.id == id) {
-                        viewModel.pendingPermissionRequest.value = null
-                        viewModel.pendingMediaPermissionRequest.value = null
-                        viewModel.dismissJsDialog()
-                        viewModel.choiceState.value = null
-                        viewModel.colorState.value = null
-                        viewModel.dateTimeState.value = null
+                    if (!viewModel.ownsTab(id)) {
+                        MainActivity.dispatchCloseTabToOwner(id)
+                    } else {
+                        if (viewModel.activeTab?.id == id) {
+                            viewModel.pendingPermissionRequest.value = null
+                            viewModel.pendingMediaPermissionRequest.value = null
+                            viewModel.dismissJsDialog()
+                            viewModel.choiceState.value = null
+                            viewModel.colorState.value = null
+                            viewModel.dateTimeState.value = null
+                        }
+                        viewModel.closeTabById(id)
                     }
-                    viewModel.closeTabById(id)
                 },
 
                 onExternalAppRequest = { eventTabId, url ->
@@ -3528,6 +3953,7 @@ fun BrowserScreen(
 
 //                    androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> {
                     androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+                        if (mainActivity.isReclaimingPipTab || mainActivity.isClosingIsolatedPipWindow || mainActivity.isMergingIntoOtherInstance) return@LifecycleEventObserver
                         isAppInForeground = false
                         val powerManager =
                             context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
@@ -3537,7 +3963,7 @@ fun BrowserScreen(
                         if (!isScreenInteractive && !mainActivity.isPipMode && !mainActivity.isInPictureInPictureMode) {
                             // screen turned off before entering pip, cancel pending pip state
                             mainActivity.isEnteringPip = false
-                            viewModel.geckoManager.setPipMode(false)
+                            viewModel.geckoManager.setPipMode(false, currentActiveSession)
                         }
 
                         val isPip = mainActivity.isPipMode || mainActivity.isEnteringPip
@@ -3555,8 +3981,8 @@ fun BrowserScreen(
                                         isMediaControlPanelVisible = false
                                     )
                                 }
-                                viewModel.geckoManager.setNotificationPlayPauseHidden(true)
-                                viewModel.geckoManager.sendVideoCommand("exit_fullscreen_speed")
+                                viewModel.geckoManager.setNotificationPlayPauseHidden(true, currentActiveSession)
+                                viewModel.geckoManager.sendVideoCommandForTab(viewModel.activeTab?.id, "exit_fullscreen_speed")
                                 mainActivity.updateVideoAspectRatio(16, 9)
 
                                 val isAutoRotateOn = android.provider.Settings.System.getInt(
@@ -3573,9 +3999,13 @@ fun BrowserScreen(
                                         viewModel.requestedManualOrientation.value
                                             ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                                 }
+                                if (viewModel.isPipIsolatedMode.value) {
+                                    viewModel.geckoManager.sendVideoCommandForTab(viewModel.activeTab?.id, "pause")
+                                    mainActivity.finishIsolatedPipWindow()
+                                }
                             }
-                            if (closedPipManually || !allowBackground) {
-                                viewModel.geckoManager.sendVideoCommand("pause")
+                            if (!viewModel.isPipIsolatedMode.value && (closedPipManually || !allowBackground)) {
+                                viewModel.geckoManager.sendVideoCommandForTab(viewModel.activeTab?.id, "pause")
                             }
 
                             val currentGeckoView = geckoViewRef.value
@@ -3808,8 +4238,7 @@ fun BrowserScreen(
                 if (shortcut == BrowserShortcut.CLOSE_TAB) {
                     viewModel.activeTab?.let { viewModel.setTabLoading(it.id, false) }
                     viewModel.closeActiveTab {
-                        activity.finishAndRemoveTask()
-                        exitProcess(0)
+                        exitWindowCleanly()
                     }
                 }
             }
@@ -3861,8 +4290,7 @@ fun BrowserScreen(
                                 message = R.string.confirm_beginning_of_history,
                                 onConfirm = {
                                     viewModel.closeActiveTab {
-                                        activity.finishAndRemoveTask()
-                                        exitProcess(0)
+                                        exitWindowCleanly()
                                     }
                                 },
                             )
@@ -4233,6 +4661,32 @@ fun BrowserScreen(
                                                                 geckoView.setSession(activeSession)
                                                                 activeSession.setActive(true)
                                                                 geckoView.wakeCompositor()
+                                                            }
+                                                            if (currentTab != null) {
+                                                                val reclaimedWasPlaying = viewModel.geckoManager.consumeTabReclaimedFromPip(currentTab.id)
+                                                                if (reclaimedWasPlaying != null) {
+                                                                    geckoView.post {
+                                                                        if (activeSession.isOpen) {
+                                                                            activeSession.exitFullScreen()
+                                                                        }
+                                                                        viewModel.updateUI {
+                                                                            it.copy(
+                                                                                isOnFullscreenVideo = false,
+                                                                                isMediaControlPanelDisplayed = false,
+                                                                                isMediaControlPanelVisible = false
+                                                                            )
+                                                                        }
+                                                                        mainActivity.isCurrentlyFullscreen = false
+                                                                        mainActivity.updatePipParams(false)
+                                                                    }
+                                                                    if (reclaimedWasPlaying) {
+                                                                        geckoView.postDelayed({
+                                                                            if (activeSession.isOpen && viewModel.geckoManager.isTabMediaPaused(currentTab.id)) {
+                                                                                viewModel.geckoManager.sendVideoCommandForTab(currentTab.id, "play")
+                                                                            }
+                                                                        }, 150L)
+                                                                    }
+                                                                }
                                                             }
                                                             geckoView.onImeAnimationStateChanged = { phase ->
                                                                 imeAnimPhase = phase

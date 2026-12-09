@@ -94,6 +94,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Collections
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -156,8 +157,20 @@ class GeckoManager(private val context: Context) {
     var activePlaybackSpeed by mutableFloatStateOf(1.0f)
     var mediaSeekStepSeconds: Double = 5.0
     private var isHolding2xSpeed = false
-    var onMediaPlaybackStateChanged: (() -> Unit)? = null
+    private val mediaPlaybackStateListeners = CopyOnWriteArraySet<() -> Unit>()
     private var activeMediaFeatures: Long = 0L
+
+    fun addMediaPlaybackStateListener(listener: () -> Unit) {
+        mediaPlaybackStateListeners.add(listener)
+    }
+
+    fun removeMediaPlaybackStateListener(listener: () -> Unit) {
+        mediaPlaybackStateListeners.remove(listener)
+    }
+
+    private fun notifyMediaPlaybackStateChanged() {
+        mediaPlaybackStateListeners.forEach { it.invoke() }
+    }
     private var domHasPrevTrack: Boolean = false
     private var domHasNextTrack: Boolean = false
     private val handledSeekCmdIds = mutableSetOf<Long>()
@@ -236,6 +249,27 @@ class GeckoManager(private val context: Context) {
     val sessionPoolSize: Int
         get() = sessionPool.size
     private val killedSessionIds = mutableSetOf<Long>()
+    private val pipIsolatedTabIds = ConcurrentHashMap.newKeySet<Long>()
+    private val activePipSessions = mutableSetOf<GeckoSession>()
+    private val pendingReclaimedPipTabs = ConcurrentHashMap<Long, Boolean>()
+
+    fun registerPipIsolatedTab(tabId: Long) {
+        pipIsolatedTabIds.add(tabId)
+    }
+
+    fun unmarkPipIsolatedTab(tabId: Long) {
+        pipIsolatedTabIds.remove(tabId)
+    }
+
+    fun getPipIsolatedTabIds(): Set<Long> = pipIsolatedTabIds.toSet()
+
+    fun markTabReclaimedFromPip(tabId: Long, wasPlaying: Boolean) {
+        pendingReclaimedPipTabs[tabId] = wasPlaying
+    }
+
+    fun consumeTabReclaimedFromPip(tabId: Long): Boolean? {
+        return pendingReclaimedPipTabs.remove(tabId)
+    }
 
     private fun nextUniqueTabId(): Long {
         val now = System.currentTimeMillis()
@@ -484,10 +518,13 @@ class GeckoManager(private val context: Context) {
         sessionTabIdMap.remove(session)
         pendingRestoreStates.remove(session)
         sessionsAwaitingRestorePaint.remove(session)
+        activePipSessions.remove(session)
     }
 
     fun isSessionProtectedMedia(session: GeckoSession?): Boolean {
         if (session == null) return false
+        val tabId = sessionTabIdMap[session]
+        if (tabId != null && pipIsolatedTabIds.contains(tabId)) return true
         val now = System.currentTimeMillis()
         val inGrace = mediaGraceDeadlinesMs[session]?.let { it > now } == true
         if (!inGrace) {
@@ -502,6 +539,7 @@ class GeckoManager(private val context: Context) {
 
     fun isTabProtectedMedia(tabId: Long?): Boolean {
         if (tabId == null) return false
+        if (pipIsolatedTabIds.contains(tabId)) return true
         val session = sessionPool[tabId] ?: return false
         return isSessionProtectedMedia(session)
     }
@@ -511,6 +549,7 @@ class GeckoManager(private val context: Context) {
         mediaGraceDeadlinesMs.entries.removeAll { it.value <= now }
 
         val protectedIds = mutableSetOf<Long>()
+        protectedIds.addAll(pipIsolatedTabIds)
         for ((tabId, session) in sessionPool) {
             val isPlaying = playingMediaSessions.contains(session)
             val inGrace = mediaGraceDeadlinesMs.containsKey(session)
@@ -529,9 +568,10 @@ class GeckoManager(private val context: Context) {
     fun ensureMediaSessionsActive() {
         if (!isBackgroundPlaybackEnabled) return
         val now = System.currentTimeMillis()
-        for (session in sessionPool.values) {
+        for ((tabId, session) in sessionPool) {
             val inGrace = mediaGraceDeadlinesMs[session]?.let { it > now } == true
-            val isProtected = playingMediaSessions.contains(session) ||
+            val isProtected = pipIsolatedTabIds.contains(tabId) ||
+                playingMediaSessions.contains(session) ||
                 inGrace ||
                 session == activeMediaGeckoSession ||
                 session == activeSilentVideoSession ||
@@ -683,19 +723,33 @@ class GeckoManager(private val context: Context) {
         }
     }
 
-    private var isPipModeActive = false
-
-    fun setPipMode(inPip: Boolean) {
-        if (inPip == isPipModeActive) return
-        isPipModeActive = inPip
+    fun setPipMode(inPip: Boolean, targetSession: GeckoSession? = null) {
         val jsPayload = "javascript:void(window.dispatchEvent(new CustomEvent('browser_pip_state', { detail: $inPip })));"
-        val mediaSession = activeMediaGeckoSession
-        if (mediaSession != null && mediaSession.isOpen) {
-            mediaSession.load(GeckoSession.Loader().uri(jsPayload))
+        if (targetSession != null) {
+            val changed = if (inPip) {
+                activePipSessions.add(targetSession)
+            } else {
+                activePipSessions.remove(targetSession)
+            }
+            if (!changed) return
+            if (targetSession.isOpen) {
+                targetSession.load(GeckoSession.Loader().uri(jsPayload))
+            }
+            return
         }
-        sessionPool.values.forEach { session ->
-            if (session.isOpen && session != mediaSession) {
-                session.load(GeckoSession.Loader().uri(jsPayload))
+
+        val mediaSession = activeMediaGeckoSession ?: currentFullscreenSession ?: activeSilentVideoSession
+        if (inPip) {
+            if (mediaSession != null && activePipSessions.add(mediaSession) && mediaSession.isOpen) {
+                mediaSession.load(GeckoSession.Loader().uri(jsPayload))
+            }
+        } else {
+            val toNotify = activePipSessions.toList()
+            activePipSessions.clear()
+            toNotify.forEach { session ->
+                if (session.isOpen) {
+                    session.load(GeckoSession.Loader().uri(jsPayload))
+                }
             }
         }
     }
@@ -907,12 +961,12 @@ class GeckoManager(private val context: Context) {
                 val tag = notification.tag.ifEmpty { notification.title } ?: notification.title
                 val notifId = tag.hashCode()
 
-                // 1. Click Intent (Launches MainActivity)
+                // route web notification click to active non-pip browser instance
                 val clickIntent = Intent().apply {
-                    setClassName(context, "marcinlowercase.a.MainActivity")
+                    setClassName(context, "marcinlowercase.a.LauncherActivity")
                     action = "marcinlowercase.a.WEB_NOTIFICATION_CLICK"
                     putExtra("web_notification", notification)
-                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
                 }
 
                 val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -1426,6 +1480,8 @@ class GeckoManager(private val context: Context) {
         playingMediaSessions.clear()
         mediaGraceDeadlinesMs.clear()
         sessionLatestMediaSession.clear()
+        activePipSessions.clear()
+        pipIsolatedTabIds.clear()
         pendingRestoreStates.clear()
         sessionsAwaitingRestorePaint.clear()
         liveSessionStack.clear()
@@ -1839,7 +1895,7 @@ class GeckoManager(private val context: Context) {
     }
 
     private fun syncMediaNotificationForGrace() {
-        onMediaPlaybackStateChanged?.invoke()
+        notifyMediaPlaybackStateChanged()
         if (mediaGraceDeadlinesMs.isEmpty()) return
         val intent = Intent(context, MediaPlaybackService::class.java).apply {
             putExtra("TITLE", lastTitle.value.ifBlank { "Browser Video" })
@@ -1926,7 +1982,65 @@ class GeckoManager(private val context: Context) {
             ?: sessionPool.entries.firstOrNull { it.value == targetSession }?.key
     }
 
-    fun setNotificationPlayPauseHidden(hidden: Boolean) {
+    fun isTabMediaPaused(tabId: Long?): Boolean {
+        val session = tabId?.let { sessionPool[it] } ?: return isActiveMediaSessionPaused
+        if (session == activeMediaGeckoSession ||
+            session == activeSilentVideoSession ||
+            session == currentFullscreenSession
+        ) {
+            return isActiveMediaSessionPaused
+        }
+        return !playingMediaSessions.contains(session)
+    }
+
+    fun sendVideoCommandForTab(tabId: Long?, command: String, value: Double = 0.0) {
+        val targetSession = tabId?.let { sessionPool[it] }
+        if (targetSession == null ||
+            targetSession == activeMediaGeckoSession ||
+            targetSession == activeSilentVideoSession ||
+            targetSession == currentFullscreenSession
+        ) {
+            sendVideoCommand(command, value)
+            return
+        }
+
+        val controller = sessionLatestMediaSession[targetSession]
+        when (command) {
+            "play" -> {
+                if (isBackgroundPlaybackEnabled && targetSession.isOpen) {
+                    targetSession.setActive(true)
+                }
+                if (controller != null) controller.play()
+                else dispatchSilentVideoCommand(targetSession, "play", 0.0)
+            }
+            "pause" -> {
+                if (controller != null) controller.pause()
+                else dispatchSilentVideoCommand(targetSession, "pause", 0.0)
+            }
+            "next_track" -> {
+                if (controller != null) controller.nextTrack()
+                else dispatchSilentVideoCommand(targetSession, "next_track_fallback", 0.0)
+            }
+            "prev_track" -> {
+                if (controller != null) controller.previousTrack()
+                else dispatchSilentVideoCommand(targetSession, "prev_track_fallback", 0.0)
+            }
+            "next_5" -> dispatchSilentVideoCommand(targetSession, "seek_delta_native_fallback", mediaSeekStepSeconds)
+            "prev_5" -> dispatchSilentVideoCommand(targetSession, "seek_delta_native_fallback", -mediaSeekStepSeconds)
+            "seek_relative" -> dispatchSilentVideoCommand(targetSession, "seek_delta_native_fallback", value)
+            else -> dispatchSilentVideoCommand(targetSession, command, value)
+        }
+    }
+
+    fun setNotificationPlayPauseHidden(hidden: Boolean, forSession: GeckoSession? = null) {
+        if (forSession != null &&
+            activeMediaGeckoSession != null &&
+            activeMediaGeckoSession != forSession &&
+            activeSilentVideoSession != forSession &&
+            currentFullscreenSession != forSession
+        ) {
+            return
+        }
         if (isNotificationPlayPauseHidden == hidden) return
         isNotificationPlayPauseHidden = hidden
         if (hidden) {
@@ -1942,7 +2056,7 @@ class GeckoManager(private val context: Context) {
     }
 
     fun syncMediaNotification() {
-        onMediaPlaybackStateChanged?.invoke()
+        notifyMediaPlaybackStateChanged()
         if (activeGeckoMediaSession == null && currentFullscreenSession == null && activeSilentVideoSession == null) return
         cancelPendingMediaServiceStop()
         val title = lastTitle.value.ifBlank { "Browser Video" }
@@ -2968,7 +3082,7 @@ class GeckoManager(private val context: Context) {
                     isActiveMediaSessionPaused = true
                     if (!promoteFallbackMediaSessionIfAny(session)) {
                         activeMediaProfileId = null
-                        onMediaPlaybackStateChanged?.invoke()
+                        notifyMediaPlaybackStateChanged()
                         scheduleMediaServiceStop()
                     }
                 }
@@ -3042,7 +3156,7 @@ class GeckoManager(private val context: Context) {
                     lastPositionSnapshot.doubleValue = INIT
                     lastDuration.doubleValue = INIT
                     isActiveMediaSessionPaused = true
-                    onMediaPlaybackStateChanged?.invoke()
+                    notifyMediaPlaybackStateChanged()
                     context.stopService(Intent(context, MediaPlaybackService::class.java))
                 }
                 onFullScreenFun(fullScreen)
@@ -3556,6 +3670,8 @@ class GeckoManager(private val context: Context) {
                     }
                     isActiveMediaSessionPaused = true
                     syncMediaNotification()
+                } else {
+                    notifyMediaPlaybackStateChanged()
                 }
                 super.onPause(session, mediaSession)
             }

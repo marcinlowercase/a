@@ -42,7 +42,21 @@
         android:theme="@style/Theme.A"
         android:usesCleartextTraffic="true"
         >
-        <!-- The Main Browser: Can have multiple instances for PWA / clones -->
+        <!-- launcher router to separate pip video instance from main browser -->
+        <activity
+            android:name=".LauncherActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity="">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- primary browser instance -->
         <activity
             android:name=".MainActivity"
             android:resizeableActivity="true"
@@ -52,13 +66,21 @@
             android:supportsPictureInPicture="true"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode|smallestScreenSize"
             android:launchMode="singleTask"
-            tools:ignore="DiscouragedApi,LockedOrientationActivity">
+            android:taskAffinity="${applicationId}"
+            tools:ignore="DiscouragedApi,LockedOrientationActivity" />
 
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
+        <!-- secondary browser instance for browsing while primary is in pip -->
+        <activity
+            android:name=".SecondaryBrowserActivity"
+            android:resizeableActivity="true"
+            android:exported="false"
+            android:theme="@style/Theme.A"
+            android:windowSoftInputMode="adjustResize"
+            android:supportsPictureInPicture="true"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode|smallestScreenSize"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.secondary"
+            tools:ignore="DiscouragedApi,LockedOrientationActivity" />
 
         <!-- Invisible Trampoline for External Links -->
         <activity
