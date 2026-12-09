@@ -1092,6 +1092,8 @@ open class MainActivity : ComponentActivity() {
     private val pipActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (!isInPictureInPictureMode && !isPipMode) return
+            val targetHost = intent?.getStringExtra("EXTRA_PIP_HOST_CLASS")
+            if (targetHost != null && targetHost != this@MainActivity.javaClass.name) return
             val gm = (application as CustomApplication).geckoManager
             val viewModel: BrowserViewModel by viewModels()
             val tabId = viewModel.activeTab?.id
@@ -1110,11 +1112,14 @@ open class MainActivity : ComponentActivity() {
     }
 
     private fun buildPipActions(): List<RemoteAction> {
+        val reqOffset = if (this is SecondaryBrowserActivity) 200 else 0
         fun makeAction(reqCode: Int, action: String, iconRes: Int, title: String): RemoteAction {
-            val intent = Intent(action).setPackage(packageName)
+            val intent = Intent(action)
+                .setPackage(packageName)
+                .putExtra("EXTRA_PIP_HOST_CLASS", this.javaClass.name)
             val pending = PendingIntent.getBroadcast(
                 this,
-                reqCode,
+                reqCode + reqOffset,
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )

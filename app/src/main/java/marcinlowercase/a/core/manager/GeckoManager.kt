@@ -195,6 +195,8 @@ class GeckoManager(private val context: Context) {
                   media.block-autoplay-until-in-foreground: false
                   media.autoplay.blocking_policy: 0
                   dom.suspend_inactive.enabled: false
+                  dom.audiochannel.audioCompeting: false
+                  dom.audiochannel.audioCompeting.allAgents: false
                 """.trimIndent()
             )
         }
@@ -251,6 +253,7 @@ class GeckoManager(private val context: Context) {
     private val killedSessionIds = mutableSetOf<Long>()
     private val pipIsolatedTabIds = ConcurrentHashMap.newKeySet<Long>()
     private val activePipSessions = mutableSetOf<GeckoSession>()
+    private val fullscreenSessions = mutableSetOf<GeckoSession>()
     private val pendingReclaimedPipTabs = ConcurrentHashMap<Long, Boolean>()
 
     fun registerPipIsolatedTab(tabId: Long) {
@@ -519,6 +522,7 @@ class GeckoManager(private val context: Context) {
         pendingRestoreStates.remove(session)
         sessionsAwaitingRestorePaint.remove(session)
         activePipSessions.remove(session)
+        fullscreenSessions.remove(session)
     }
 
     fun isSessionProtectedMedia(session: GeckoSession?): Boolean {
@@ -1481,6 +1485,7 @@ class GeckoManager(private val context: Context) {
         mediaGraceDeadlinesMs.clear()
         sessionLatestMediaSession.clear()
         activePipSessions.clear()
+        fullscreenSessions.clear()
         pipIsolatedTabIds.clear()
         pendingRestoreStates.clear()
         sessionsAwaitingRestorePaint.clear()
@@ -1984,22 +1989,26 @@ class GeckoManager(private val context: Context) {
 
     fun isTabMediaPaused(tabId: Long?): Boolean {
         val session = tabId?.let { sessionPool[it] } ?: return isActiveMediaSessionPaused
-        if (session == activeMediaGeckoSession ||
-            session == activeSilentVideoSession ||
-            session == currentFullscreenSession
-        ) {
+        if (session == activeMediaGeckoSession) {
+            return isActiveMediaSessionPaused
+        }
+        if (activeMediaGeckoSession == null && session == activeSilentVideoSession) {
             return isActiveMediaSessionPaused
         }
         return !playingMediaSessions.contains(session)
     }
 
     fun sendVideoCommandForTab(tabId: Long?, command: String, value: Double = 0.0) {
-        val targetSession = tabId?.let { sessionPool[it] }
-        if (targetSession == null ||
+        if (tabId == null) {
+            sendVideoCommand(command, value)
+            return
+        }
+        val targetSession = sessionPool[tabId] ?: return
+        val isActiveNotificationTarget =
             targetSession == activeMediaGeckoSession ||
-            targetSession == activeSilentVideoSession ||
-            targetSession == currentFullscreenSession
-        ) {
+                (activeMediaGeckoSession == null &&
+                    (targetSession == activeSilentVideoSession || targetSession == currentFullscreenSession))
+        if (isActiveNotificationTarget) {
             sendVideoCommand(command, value)
             return
         }
@@ -2018,12 +2027,24 @@ class GeckoManager(private val context: Context) {
                 else dispatchSilentVideoCommand(targetSession, "pause", 0.0)
             }
             "next_track" -> {
-                if (controller != null) controller.nextTrack()
-                else dispatchSilentVideoCommand(targetSession, "next_track_fallback", 0.0)
+                val features = controller?.let { sessionMediaMap[it]?.features } ?: 0L
+                if (controller != null && (features and MediaSession.Feature.NEXT_TRACK) != 0L) {
+                    controller.nextTrack()
+                } else if (targetSession.isOpen) {
+                    dispatchSilentVideoCommand(targetSession, "next_track_fallback", 0.0)
+                } else {
+                    controller?.nextTrack()
+                }
             }
             "prev_track" -> {
-                if (controller != null) controller.previousTrack()
-                else dispatchSilentVideoCommand(targetSession, "prev_track_fallback", 0.0)
+                val features = controller?.let { sessionMediaMap[it]?.features } ?: 0L
+                if (controller != null && (features and MediaSession.Feature.PREVIOUS_TRACK) != 0L) {
+                    controller.previousTrack()
+                } else if (targetSession.isOpen) {
+                    dispatchSilentVideoCommand(targetSession, "prev_track_fallback", 0.0)
+                } else {
+                    controller?.previousTrack()
+                }
             }
             "next_5" -> dispatchSilentVideoCommand(targetSession, "seek_delta_native_fallback", mediaSeekStepSeconds)
             "prev_5" -> dispatchSilentVideoCommand(targetSession, "seek_delta_native_fallback", -mediaSeekStepSeconds)
@@ -2033,13 +2054,13 @@ class GeckoManager(private val context: Context) {
     }
 
     fun setNotificationPlayPauseHidden(hidden: Boolean, forSession: GeckoSession? = null) {
-        if (forSession != null &&
-            activeMediaGeckoSession != null &&
-            activeMediaGeckoSession != forSession &&
-            activeSilentVideoSession != forSession &&
-            currentFullscreenSession != forSession
-        ) {
-            return
+        if (forSession != null) {
+            val isTargetActive = if (activeMediaGeckoSession != null) {
+                activeMediaGeckoSession == forSession
+            } else {
+                activeSilentVideoSession == forSession || currentFullscreenSession == forSession
+            }
+            if (!isTargetActive) return
         }
         if (isNotificationPlayPauseHidden == hidden) return
         isNotificationPlayPauseHidden = hidden
@@ -2315,20 +2336,20 @@ class GeckoManager(private val context: Context) {
                                 return GeckoResult.fromValue("OK")
                             }
                             "silentVideoState" -> {
+                                val ev = when (message) {
+                                    is JSONObject -> message.optString("event", "")
+                                    is Map<*, *> -> message["event"] as? String ?: ""
+                                    else -> ""
+                                }
+                                val paused = when (message) {
+                                    is JSONObject -> message.optBoolean("paused", false)
+                                    is Map<*, *> -> (message["paused"] as? Boolean) ?: false
+                                    else -> false
+                                }
                                 if (activeGeckoMediaSession == null) {
-                                    val ev = when (message) {
-                                        is JSONObject -> message.optString("event", "")
-                                        is Map<*, *> -> message["event"] as? String ?: ""
-                                        else -> ""
-                                    }
-                                    if (currentFullscreenSession == session || ev == "play" || activeSilentVideoSession == session) {
+                                    if (fullscreenSessions.contains(session) || ev == "play" || activeSilentVideoSession == session) {
                                         activeSilentVideoSession = session
                                         activeMediaProfileId = sessionProfileMap[session] ?: session.settings.contextId ?: tab.value.profileId
-                                        val paused = when (message) {
-                                            is JSONObject -> message.optBoolean("paused", false)
-                                            is Map<*, *> -> (message["paused"] as? Boolean) ?: false
-                                            else -> false
-                                        }
                                         val pos = when (message) {
                                             is JSONObject -> message.optDouble("position", 0.0)
                                             is Map<*, *> -> (message["position"] as? Number)?.toDouble() ?: 0.0
@@ -2377,6 +2398,13 @@ class GeckoManager(private val context: Context) {
                                         }
                                         syncMediaNotification()
                                     }
+                                } else if (session != activeMediaGeckoSession && (fullscreenSessions.contains(session) || ev == "play" || ev == "pause" || ev == "ended")) {
+                                    if (!paused) {
+                                        markSessionPlaying(session)
+                                    } else {
+                                        markSessionPausedOrStopped(session, keepTransitionGrace = true)
+                                    }
+                                    notifyMediaPlaybackStateChanged()
                                 }
                                 return GeckoResult.fromValue("OK")
                             }
@@ -2391,44 +2419,64 @@ class GeckoManager(private val context: Context) {
                                     is Map<*, *> -> (message["found"] as? Boolean) ?: false
                                     else -> false
                                 }
+                                val isActiveGlobal = session == activeMediaGeckoSession ||
+                                    (activeMediaGeckoSession == null && session == activeSilentVideoSession)
                                 if (found) {
                                     if (cmdId != 0L) {
                                         if (handledSeekCmdIds.size > 32) handledSeekCmdIds.clear()
                                         handledSeekCmdIds.add(cmdId)
                                     }
-                                    val pos = when (message) {
-                                        is JSONObject -> message.optDouble("position", 0.0)
-                                        is Map<*, *> -> (message["position"] as? Number)?.toDouble() ?: 0.0
-                                        else -> 0.0
+                                    if (isActiveGlobal) {
+                                        val pos = when (message) {
+                                            is JSONObject -> message.optDouble("position", 0.0)
+                                            is Map<*, *> -> (message["position"] as? Number)?.toDouble() ?: 0.0
+                                            else -> 0.0
+                                        }
+                                        val dur = when (message) {
+                                            is JSONObject -> message.optDouble("duration", -1.0)
+                                            is Map<*, *> -> (message["duration"] as? Number)?.toDouble() ?: -1.0
+                                            else -> -1.0
+                                        }
+                                        if (!dur.isNaN() && dur > 0.0) {
+                                            lastDuration.doubleValue = dur
+                                        }
+                                        updateLocalSnapshotOptimistically(pos.coerceAtLeast(0.0))
+                                        syncMediaNotification()
                                     }
-                                    val dur = when (message) {
-                                        is JSONObject -> message.optDouble("duration", -1.0)
-                                        is Map<*, *> -> (message["duration"] as? Number)?.toDouble() ?: -1.0
-                                        else -> -1.0
-                                    }
-                                    if (!dur.isNaN() && dur > 0.0) {
-                                        lastDuration.doubleValue = dur
-                                    }
-                                    updateLocalSnapshotOptimistically(pos.coerceAtLeast(0.0))
-                                    syncMediaNotification()
                                 } else if (cmdId == 0L || !handledSeekCmdIds.contains(cmdId)) {
                                     val delta = when (message) {
                                         is JSONObject -> message.optDouble("delta", 0.0)
                                         is Map<*, *> -> (message["delta"] as? Number)?.toDouble() ?: 0.0
                                         else -> 0.0
                                     }
-                                    val controller = activeGeckoMediaSession
+                                    val controller = sessionLatestMediaSession[session]
+                                        ?: if (isActiveGlobal) activeGeckoMediaSession else null
                                     if (controller != null && delta != 0.0) {
-                                        val currentLivePos = getEstimatedLivePosition()
-                                        val totalDuration = lastDuration.doubleValue
-                                        val target = if (delta > 0.0 && totalDuration > 0.0) {
-                                            (currentLivePos + delta).coerceAtMost(totalDuration)
+                                        val mediaState = sessionMediaMap[controller]
+                                        val currentPos = if (isActiveGlobal) {
+                                            getEstimatedLivePosition()
                                         } else {
-                                            (currentLivePos + delta).coerceAtLeast(0.0)
+                                            (mediaState?.position ?: 0.0).coerceAtLeast(0.0)
+                                        }
+                                        val totalDuration = if (isActiveGlobal) {
+                                            lastDuration.doubleValue
+                                        } else {
+                                            mediaState?.duration ?: -1.0
+                                        }
+                                        val target = if (delta > 0.0 && totalDuration > 0.0) {
+                                            (currentPos + delta).coerceAtMost(totalDuration)
+                                        } else {
+                                            (currentPos + delta).coerceAtLeast(0.0)
                                         }
                                         controller.seekTo(target, false)
-                                        updateLocalSnapshotOptimistically(target)
-                                        syncMediaNotification()
+                                        if (mediaState != null) {
+                                            mediaState.position = target
+                                            mediaState.snapshotTimeMs = System.currentTimeMillis()
+                                        }
+                                        if (isActiveGlobal) {
+                                            updateLocalSnapshotOptimistically(target)
+                                            syncMediaNotification()
+                                        }
                                     }
                                 }
                                 return GeckoResult.fromValue("OK")
@@ -3147,11 +3195,17 @@ class GeckoManager(private val context: Context) {
             }
 
             override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
-                if (fullScreen) lastFullscreenSession = session
-                currentFullscreenSession = if (fullScreen) session else null
+                if (fullScreen) {
+                    lastFullscreenSession = session
+                    fullscreenSessions.add(session)
+                    currentFullscreenSession = session
+                } else {
+                    fullscreenSessions.remove(session)
+                    currentFullscreenSession = fullscreenSessions.lastOrNull()
+                }
                 if (fullScreen && activeGeckoMediaSession == null) {
                     dispatchSilentVideoCommand(session, "query", 0.0)
-                } else if (!fullScreen && activeGeckoMediaSession == null && activeSilentVideoSession == null) {
+                } else if (!fullScreen && activeGeckoMediaSession == null && activeSilentVideoSession == null && fullscreenSessions.isEmpty()) {
                     activeMediaProfileId = null
                     lastPositionSnapshot.doubleValue = INIT
                     lastDuration.doubleValue = INIT
@@ -3573,6 +3627,8 @@ class GeckoManager(private val context: Context) {
                         syncMediaNotificationForGrace()
                         scheduleMediaServiceStop()
                     }
+                } else {
+                    notifyMediaPlaybackStateChanged()
                 }
             }
 
@@ -3728,6 +3784,8 @@ class GeckoManager(private val context: Context) {
                         syncMediaNotificationForGrace()
                         scheduleMediaServiceStop()
                     }
+                } else {
+                    notifyMediaPlaybackStateChanged()
                 }
                 super.onStop(session, mediaSession)
             }
