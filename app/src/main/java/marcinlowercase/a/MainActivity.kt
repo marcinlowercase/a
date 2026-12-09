@@ -4472,8 +4472,26 @@ fun BrowserScreen(
                                 if (viewModel.keyboardShortcutManager.consumePendingNewTab()) {
                                     viewModel.createNewTab(activeTabIndex + 1, suggestion.url)
                                 } else {
+                                    val targetUrl = suggestion.url
+                                    viewModel.activeTab?.let { tab ->
+                                        val cachedIcon = tab.faviconCache[targetUrl] ?: ""
+                                        viewModel.updateTabById(tab.id) {
+                                            it.copy(
+                                                currentURL = targetUrl,
+                                                currentFaviconUrl = cachedIcon,
+                                                errorState = null
+                                            )
+                                        }
+                                    }
+                                    textFieldState.setTextAndPlaceCursorAtEnd(targetUrl.toDomain())
+                                    viewModel.updateUI {
+                                        it.copy(
+                                            isFocusOnUrlTextField = false,
+                                            isUrlOverlayBoxVisible = true
+                                        )
+                                    }
                                     val (liveSession, _) = resolveLiveActiveSession()
-                                    webViewLoad(liveSession, suggestion.url, context)
+                                    webViewLoad(liveSession, targetUrl, context)
                                 }
 
                                 focusManager.clearFocus()
@@ -4524,6 +4542,18 @@ fun BrowserScreen(
                             focusManager = focusManager,
                             keyboardController = keyboardController,
                             onNewUrl = { newUrl ->
+                                val virtualUrl = marcinlowercase.a.core.server.LocalAppServer.toVirtualUrl(newUrl)
+                                viewModel.activeTab?.let { tab ->
+                                    val cachedIcon = tab.faviconCache[virtualUrl] ?: ""
+                                    viewModel.updateTabById(tab.id) {
+                                        it.copy(
+                                            currentURL = virtualUrl,
+                                            currentFaviconUrl = cachedIcon,
+                                            errorState = null
+                                        )
+                                    }
+                                }
+                                textFieldState.setTextAndPlaceCursorAtEnd(virtualUrl.toDomain())
                                 val (liveSession, _) = resolveLiveActiveSession()
                                 webViewLoad(liveSession, newUrl, context)
                             },
