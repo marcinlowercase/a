@@ -152,6 +152,7 @@ class GeckoManager(private val context: Context) {
     private val sessionUrlMap = mutableMapOf<GeckoSession, String>()
 
     var isActiveMediaSessionPaused by mutableStateOf(true)
+    private var isNotificationPlayPauseHidden = false
     var activePlaybackSpeed by mutableFloatStateOf(1.0f)
     var mediaSeekStepSeconds: Double = 5.0
     private var isHolding2xSpeed = false
@@ -1442,6 +1443,7 @@ class GeckoManager(private val context: Context) {
         currentArtworkBitmap = null
         lastArtworkImage = null
         lastFallbackArtworkUrl = ""
+        isNotificationPlayPauseHidden = false
 
         context.stopService(Intent(context, MediaPlaybackService::class.java))
     }
@@ -1826,6 +1828,7 @@ class GeckoManager(private val context: Context) {
                     currentArtworkBitmap = null
                     lastArtworkImage = null
                     lastFallbackArtworkUrl = ""
+                    isNotificationPlayPauseHidden = false
                     context.stopService(Intent(context, MediaPlaybackService::class.java))
                     break
                 } else if (hasActiveSession) {
@@ -1842,6 +1845,7 @@ class GeckoManager(private val context: Context) {
             putExtra("TITLE", lastTitle.value.ifBlank { "Browser Video" })
             putExtra("ARTIST", lastArtist.value)
             putExtra("IS_PAUSED", true)
+            putExtra("HIDE_PLAY_PAUSE", isNotificationPlayPauseHidden)
             putExtra("POSITION_MS", 0L)
             putExtra("DURATION_MS", -1L)
             putExtra("SPEED", 0f)
@@ -1922,6 +1926,21 @@ class GeckoManager(private val context: Context) {
             ?: sessionPool.entries.firstOrNull { it.value == targetSession }?.key
     }
 
+    fun setNotificationPlayPauseHidden(hidden: Boolean) {
+        if (isNotificationPlayPauseHidden == hidden) return
+        isNotificationPlayPauseHidden = hidden
+        if (hidden) {
+            tickLivePosition()
+            isActiveMediaSessionPaused = true
+            lastPlaybackRate.doubleValue = 0.0
+        }
+        if (activeGeckoMediaSession != null || currentFullscreenSession != null || activeSilentVideoSession != null) {
+            syncMediaNotification()
+        } else if (mediaGraceDeadlinesMs.isNotEmpty()) {
+            syncMediaNotificationForGrace()
+        }
+    }
+
     fun syncMediaNotification() {
         onMediaPlaybackStateChanged?.invoke()
         if (activeGeckoMediaSession == null && currentFullscreenSession == null && activeSilentVideoSession == null) return
@@ -1939,6 +1958,7 @@ class GeckoManager(private val context: Context) {
             putExtra("TITLE", title)
             putExtra("ARTIST", artist)
             putExtra("IS_PAUSED", isActiveMediaSessionPaused)
+            putExtra("HIDE_PLAY_PAUSE", isNotificationPlayPauseHidden)
             putExtra("POSITION_MS", posMs)
             putExtra("DURATION_MS", durMs)
             putExtra("SPEED", lastPlaybackRate.doubleValue.toFloat())

@@ -832,6 +832,7 @@ class MainActivity : ComponentActivity() {
     var activeGeckoView: GeckoView? = null
     var pipTransitionGraceUntilMs = 0L
     var wasInPipMode = false
+    var wasPipDismissed by mutableStateOf(false)
 
     private fun hideKeyboardAndClearFocus() {
         try {
@@ -893,6 +894,7 @@ class MainActivity : ComponentActivity() {
 
         if (isInPictureInPictureMode) {
             wasInPipMode = true
+            wasPipDismissed = false
             isEnteringPip = false
             viewModel.activeTab?.let {
                 viewModel.geckoManager.getSession(it).setActive(true)
@@ -900,6 +902,23 @@ class MainActivity : ComponentActivity() {
         } else {
             isEnteringPip = false
             pipTransitionGraceUntilMs = System.currentTimeMillis() + 450L
+            // handle devices that invoke onStop before onPictureInPictureModeChanged when dismissing pip
+            if (wasInPipMode && !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+                wasPipDismissed = true
+                isCurrentlyFullscreen = false
+                updatePipParams(false)
+                viewModel.updateUI {
+                    it.copy(
+                        isOnFullscreenVideo = false,
+                        isMediaControlPanelDisplayed = false,
+                        isMediaControlPanelVisible = false
+                    )
+                }
+                viewModel.geckoManager.setNotificationPlayPauseHidden(true)
+                viewModel.geckoManager.sendVideoCommand("pause")
+                viewModel.geckoManager.sendVideoCommand("exit_fullscreen_speed")
+                updateVideoAspectRatio(16, 9)
+            }
             if (isCurrentlyFullscreen) {
                 requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -916,7 +935,9 @@ class MainActivity : ComponentActivity() {
         if (!isInPictureInPictureMode) {
             isEnteringPip = false
             wasInPipMode = false
-            (application as CustomApplication).geckoManager.setPipMode(false)
+            val gm = (application as CustomApplication).geckoManager
+            gm.setPipMode(false)
+            gm.setNotificationPlayPauseHidden(false)
         }
     }
 
@@ -3227,10 +3248,20 @@ fun BrowserScreen(
                         // just nothing right now
                     } else {
                         if (isFullscreen && !mainActivity.isCurrentlyFullscreen) {
+                            // save browser orientation before forcing landscape for fullscreen video
+                            val savedOrientation = viewModel.requestedManualOrientation.value ?: if (
+                                context.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                            ) {
+                                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                            } else {
+                                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                            }
+                            viewModel.preFullscreenOrientation.value = savedOrientation
                             if (settingsState.value.currentMediaControlMode() == MediaControlMode.GESTURE) {
                                 viewModel.geckoManager.sendVideoCommand("enter_fullscreen_speed")
                             }
                         } else if (!isFullscreen) {
+                            viewModel.preFullscreenOrientation.value = null
                             viewModel.geckoManager.sendVideoCommand("exit_fullscreen_speed")
                             mainActivity.updateVideoAspectRatio(16, 9)
                         }
@@ -3248,7 +3279,7 @@ fun BrowserScreen(
                                     isBottomPanelVisible = false
                                 )
                             }
-                               } else {
+                        } else {
                             activity.requestedOrientation =
                                 viewModel.requestedManualOrientation.value
                                     ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -3260,7 +3291,6 @@ fun BrowserScreen(
                             coroutineScope.launch {
                                 hideBackSquare(true)
                             }
-//                            }
                         }
                     }
                 },
@@ -3379,6 +3409,46 @@ fun BrowserScreen(
                     androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
                         isAppInForeground = true
 
+                        val returningFromDismissedPip = mainActivity.wasPipDismissed
+                        if (returningFromDismissedPip) {
+                            mainActivity.wasPipDismissed = false
+                            mainActivity.isCurrentlyFullscreen = false
+                            mainActivity.updatePipParams(false)
+                            viewModel.updateUI {
+                                it.copy(
+                                    isOnFullscreenVideo = false,
+                                    isMediaControlPanelDisplayed = false,
+                                    isMediaControlPanelVisible = false
+                                )
+                            }
+                            val isAutoRotateOn = android.provider.Settings.System.getInt(
+                                context.contentResolver,
+                                android.provider.Settings.System.ACCELEROMETER_ROTATION,
+                                0
+                            ) == 1
+                            val savedOrientation = viewModel.preFullscreenOrientation.value
+                            viewModel.preFullscreenOrientation.value = null
+                            if (!isAutoRotateOn && savedOrientation != null) {
+                                viewModel.requestedManualOrientation.value = savedOrientation
+                                activity.requestedOrientation = savedOrientation
+                            } else if (isAutoRotateOn) {
+                                activity.requestedOrientation =
+                                    viewModel.requestedManualOrientation.value
+                                        ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                            }
+                            val willBeLandscape = savedOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE ||
+                                (isAutoRotateOn && context.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE)
+                            val keepSystemBarsHidden = when (viewModel.uiState.value.windowMode) {
+                                WindowMode.FLOAT -> true
+                                WindowMode.SPLIT -> false
+                                WindowMode.FULLSCREEN -> settingsState.value.isFullscreenMode || willBeLandscape
+                            }
+                            if (!keepSystemBarsHidden) {
+                                insetsController.show(WindowInsetsCompat.Type.systemBars())
+                                insetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+                            }
+                        }
+
                         // refresh dead or evicted session before re-attaching GeckoView
                         val resumeTab = viewModel.activeTab
                         val resumePoolSession = resumeTab?.let { viewModel.geckoManager.peekSession(it.id) }
@@ -3418,6 +3488,9 @@ fun BrowserScreen(
                                 ?: currentActiveSession
                             if (liveSession.isOpen) {
                                 liveSession.setActive(true)
+                                if (returningFromDismissedPip) {
+                                    liveSession.exitFullScreen()
+                                }
                             }
                             safeGeckoView?.reattachKeyboard()
 
@@ -3471,6 +3544,36 @@ fun BrowserScreen(
                         if (!isPip) {
                             val closedPipManually =
                                 mainActivity.wasInPipMode && !mainActivity.isInPictureInPictureMode
+                            if (closedPipManually) {
+                                mainActivity.wasPipDismissed = true
+                                mainActivity.isCurrentlyFullscreen = false
+                                mainActivity.updatePipParams(false)
+                                viewModel.updateUI {
+                                    it.copy(
+                                        isOnFullscreenVideo = false,
+                                        isMediaControlPanelDisplayed = false,
+                                        isMediaControlPanelVisible = false
+                                    )
+                                }
+                                viewModel.geckoManager.setNotificationPlayPauseHidden(true)
+                                viewModel.geckoManager.sendVideoCommand("exit_fullscreen_speed")
+                                mainActivity.updateVideoAspectRatio(16, 9)
+
+                                val isAutoRotateOn = android.provider.Settings.System.getInt(
+                                    context.contentResolver,
+                                    android.provider.Settings.System.ACCELEROMETER_ROTATION,
+                                    0
+                                ) == 1
+                                val savedOrientation = viewModel.preFullscreenOrientation.value
+                                if (!isAutoRotateOn && savedOrientation != null) {
+                                    viewModel.requestedManualOrientation.value = savedOrientation
+                                    activity.requestedOrientation = savedOrientation
+                                } else if (isAutoRotateOn) {
+                                    activity.requestedOrientation =
+                                        viewModel.requestedManualOrientation.value
+                                            ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                                }
+                            }
                             if (closedPipManually || !allowBackground) {
                                 viewModel.geckoManager.sendVideoCommand("pause")
                             }

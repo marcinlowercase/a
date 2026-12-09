@@ -49,6 +49,8 @@ class MediaPlaybackService : Service() {
     private var currentSeekStepSec = 5
     private var currentCanPrev = false
     private var currentCanNext = false
+    private var currentIsPaused = false
+    private var currentHidePlayPause = false
     private var blackArtBitmap: Bitmap? = null
     private var wakeLock: android.os.PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -96,16 +98,31 @@ class MediaPlaybackService : Service() {
             setSessionActivity(pendingIntent)
 
             setCallback(object : MediaSessionCompat.Callback() {
-                override fun onPlay() { handleCommand("play") }
-                override fun onPause() { handleCommand("pause") }
-                override fun onSkipToPrevious() { handleCommand("prev_track") }
-                override fun onSkipToNext() { handleCommand("next_track") }
-                override fun onRewind() { handleCommand("prev_5") }
-                override fun onFastForward() { handleCommand("next_5") }
+                override fun onPlay() {
+                    if (!currentHidePlayPause) handleCommand("play")
+                }
+                override fun onPause() {
+                    if (!currentHidePlayPause) handleCommand("pause")
+                }
+                override fun onSkipToPrevious() {
+                    if (!currentHidePlayPause) handleCommand("prev_track")
+                }
+                override fun onSkipToNext() {
+                    if (!currentHidePlayPause) handleCommand("next_track")
+                }
+                override fun onRewind() {
+                    if (!currentHidePlayPause) handleCommand("prev_5")
+                }
+                override fun onFastForward() {
+                    if (!currentHidePlayPause) handleCommand("next_5")
+                }
                 override fun onSeekTo(pos: Long) {
-                    (applicationContext as? CustomApplication)?.geckoManager?.sendVideoCommand("seek_to", pos / 1000.0)
+                    if (!currentHidePlayPause) {
+                        (applicationContext as? CustomApplication)?.geckoManager?.sendVideoCommand("seek_to", pos / 1000.0)
+                    }
                 }
                 override fun onCustomAction(action: String?, extras: Bundle?) {
+                    if (currentHidePlayPause) return
                     when (action) {
                         ACTION_PREV_5 -> handleCommand("prev_5")
                         ACTION_NEXT_5 -> handleCommand("next_5")
@@ -184,15 +201,6 @@ class MediaPlaybackService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_PLAY -> handleCommand("play")
-            ACTION_PAUSE -> handleCommand("pause")
-            ACTION_PREV_TRACK -> handleCommand("prev_track")
-            ACTION_NEXT_TRACK -> handleCommand("next_track")
-            ACTION_PREV_5 -> handleCommand("prev_5")
-            ACTION_NEXT_5 -> handleCommand("next_5")
-        }
-
         intent?.getStringExtra("TITLE")?.let { currentTitle = it }
         intent?.getStringExtra("ARTIST")?.let { currentArtist = it }
         if (intent?.hasExtra("POSITION_MS") == true) {
@@ -213,9 +221,29 @@ class MediaPlaybackService : Service() {
         if (intent?.hasExtra("CAN_NEXT") == true) {
             currentCanNext = intent.getBooleanExtra("CAN_NEXT", false)
         }
-        val isPaused = intent?.getBooleanExtra("IS_PAUSED", false) ?: false
+        if (intent?.hasExtra("IS_PAUSED") == true) {
+            currentIsPaused = intent.getBooleanExtra("IS_PAUSED", false)
+        }
+        if (intent?.hasExtra("HIDE_PLAY_PAUSE") == true) {
+            currentHidePlayPause = intent.getBooleanExtra("HIDE_PLAY_PAUSE", false)
+        }
 
-        updateNotification(currentTitle, currentArtist, isPaused)
+        when (intent?.action) {
+            ACTION_PLAY -> if (!currentHidePlayPause) {
+                currentIsPaused = false
+                handleCommand("play")
+            }
+            ACTION_PAUSE -> if (!currentHidePlayPause) {
+                currentIsPaused = true
+                handleCommand("pause")
+            }
+            ACTION_PREV_TRACK -> if (!currentHidePlayPause) handleCommand("prev_track")
+            ACTION_NEXT_TRACK -> if (!currentHidePlayPause) handleCommand("next_track")
+            ACTION_PREV_5 -> if (!currentHidePlayPause) handleCommand("prev_5")
+            ACTION_NEXT_5 -> if (!currentHidePlayPause) handleCommand("next_5")
+        }
+
+        updateNotification(currentTitle, currentArtist, currentIsPaused, currentHidePlayPause)
         return START_NOT_STICKY
     }
 
@@ -228,40 +256,51 @@ class MediaPlaybackService : Service() {
         )
     }
 
-    private fun updateNotification(title: String, artist: String, isPaused: Boolean) {
+    private fun updateNotification(title: String, artist: String, isPaused: Boolean, hideControls: Boolean) {
         val state = if (isPaused) PlaybackStateCompat.STATE_PAUSED else PlaybackStateCompat.STATE_PLAYING
-        var supportedActions = PlaybackStateCompat.ACTION_PLAY or
-                PlaybackStateCompat.ACTION_PAUSE or
-                PlaybackStateCompat.ACTION_PLAY_PAUSE or
-                PlaybackStateCompat.ACTION_REWIND or
-                PlaybackStateCompat.ACTION_FAST_FORWARD or
-                PlaybackStateCompat.ACTION_SEEK_TO
-        if (currentCanPrev) {
-            supportedActions = supportedActions or PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS
-        }
-        if (currentCanNext) {
-            supportedActions = supportedActions or PlaybackStateCompat.ACTION_SKIP_TO_NEXT
+        val supportedActions = if (hideControls) {
+            0L
+        } else {
+            var actionsMask = PlaybackStateCompat.ACTION_PLAY or
+                    PlaybackStateCompat.ACTION_PAUSE or
+                    PlaybackStateCompat.ACTION_PLAY_PAUSE or
+                    PlaybackStateCompat.ACTION_REWIND or
+                    PlaybackStateCompat.ACTION_FAST_FORWARD or
+                    PlaybackStateCompat.ACTION_SEEK_TO
+            if (currentCanPrev) {
+                actionsMask = actionsMask or PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS
+            }
+            if (currentCanNext) {
+                actionsMask = actionsMask or PlaybackStateCompat.ACTION_SKIP_TO_NEXT
+            }
+            actionsMask
         }
 
-        val playbackState = PlaybackStateCompat.Builder()
-            .setState(state, currentPositionMs, if (isPaused) 0f else currentSpeed)
+        val playbackStateBuilder = PlaybackStateCompat.Builder()
+            .setState(
+                state,
+                if (hideControls) PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN else currentPositionMs,
+                if (isPaused || hideControls) 0f else currentSpeed
+            )
             .setActions(supportedActions)
-            .addCustomAction(
-                PlaybackStateCompat.CustomAction.Builder(
-                    ACTION_PREV_5,
-                    "Back ${currentSeekStepSec}s",
-                    R.drawable.ic_replay_5
-                ).build()
-            )
-            .addCustomAction(
-                PlaybackStateCompat.CustomAction.Builder(
-                    ACTION_NEXT_5,
-                    "Forward ${currentSeekStepSec}s",
-                    R.drawable.ic_forward_5
-                ).build()
-            )
-            .build()
-        mediaSession?.setPlaybackState(playbackState)
+        if (!hideControls) {
+            playbackStateBuilder
+                .addCustomAction(
+                    PlaybackStateCompat.CustomAction.Builder(
+                        ACTION_PREV_5,
+                        "Back ${currentSeekStepSec}s",
+                        R.drawable.ic_replay_5
+                    ).build()
+                )
+                .addCustomAction(
+                    PlaybackStateCompat.CustomAction.Builder(
+                        ACTION_NEXT_5,
+                        "Forward ${currentSeekStepSec}s",
+                        R.drawable.ic_forward_5
+                    ).build()
+                )
+        }
+        mediaSession?.setPlaybackState(playbackStateBuilder.build())
 
         val metadataBuilder = MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
@@ -271,7 +310,7 @@ class MediaPlaybackService : Service() {
         artwork?.takeIf { !it.isRecycled }?.let {
             metadataBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it)
         }
-        if (currentDurationMs > 0L) {
+        if (!hideControls && currentDurationMs > 0L) {
             metadataBuilder.putLong(MediaMetadataCompat.METADATA_KEY_DURATION, currentDurationMs)
         }
         mediaSession?.setMetadata(metadataBuilder.build())
@@ -316,33 +355,35 @@ class MediaPlaybackService : Service() {
             .setColorized(true)
             .setContentTitle(title)
             .setContentText(artist)
-            .setOngoing(!isPaused)
+            .setOngoing(!isPaused && !hideControls)
             .setSilent(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(mediaSession?.controller?.sessionActivity)
 
-        val actions = mutableListOf<NotificationCompat.Action>()
-        if (currentCanPrev) actions.add(prevTrackAction)
-        actions.add(prev5Action)
-        val toggleIndex = actions.size
-        actions.add(toggleAction)
-        actions.add(next5Action)
-        if (currentCanNext) actions.add(nextTrackAction)
+        val mediaStyle = MediaStyle()
+            .setMediaSession(mediaSession?.sessionToken)
 
-        actions.forEach { notificationBuilder.addAction(it) }
+        if (!hideControls) {
+            val actions = mutableListOf<NotificationCompat.Action>()
+            if (currentCanPrev) actions.add(prevTrackAction)
+            actions.add(prev5Action)
+            val toggleIndex = actions.size
+            actions.add(toggleAction)
+            actions.add(next5Action)
+            if (currentCanNext) actions.add(nextTrackAction)
 
-        val compactIndices = when {
-            currentCanPrev && currentCanNext -> intArrayOf(0, toggleIndex, actions.lastIndex)
-            currentCanPrev -> intArrayOf(0, toggleIndex, toggleIndex + 1)
-            currentCanNext -> intArrayOf(0, toggleIndex, actions.lastIndex)
-            else -> intArrayOf(0, toggleIndex, 2)
+            actions.forEach { notificationBuilder.addAction(it) }
+
+            val compactIndices = when {
+                currentCanPrev && currentCanNext -> intArrayOf(0, toggleIndex, actions.lastIndex)
+                currentCanPrev -> intArrayOf(0, toggleIndex, toggleIndex + 1)
+                currentCanNext -> intArrayOf(0, toggleIndex, actions.lastIndex)
+                else -> intArrayOf(0, toggleIndex, 2)
+            }
+            mediaStyle.setShowActionsInCompactView(*compactIndices)
         }
 
-        notificationBuilder.setStyle(
-            MediaStyle()
-                .setMediaSession(mediaSession?.sessionToken)
-                .setShowActionsInCompactView(*compactIndices)
-        )
+        notificationBuilder.setStyle(mediaStyle)
 
         if (!isPaused) {
             acquirePlaybackLocks()
