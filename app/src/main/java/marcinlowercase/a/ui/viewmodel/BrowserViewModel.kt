@@ -307,6 +307,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         activeTab?.id?.let { reclaimPipTabIfActive(it) }
         geckoManager.activeTabId = activeTab?.id
         enforceLiveSessionLimit()
+        prewarmTabStatesOffMainThread(tabs.toList())
 
         // force ui to update session and reflect the newly active tab's loading state
         sessionRefreshTrigger.intValue++
@@ -1659,6 +1660,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         return lastTabId
     }
 
+    private fun prewarmTabStatesOffMainThread(tabsToWarm: List<Tab>) {
+        val snapshot = tabsToWarm.map { it.id to it.savedState }
+        viewModelScope.launch(Dispatchers.IO) {
+            snapshot.forEach { (tabId, inlineState) ->
+                geckoManager.prewarmTabStateIfMissing(tabId, inlineState)
+            }
+        }
+    }
+
     private var pendingTrimJob: Job? = null
 
     private fun enforceLiveSessionLimit() {
@@ -1976,6 +1986,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         activeTab?.id?.let { reclaimPipTabIfActive(it) }
         geckoManager.activeTabId = activeTab?.id
         enforceLiveSessionLimit()
+        prewarmTabStatesOffMainThread(tabs.toList())
         updateUI { it.copy(inspectingTabId = activeTab?.id) }
         sessionRefreshTrigger.intValue++
         syncActiveTabLoadingState()
@@ -1998,6 +2009,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             geckoManager.activeTabId = activeTab?.id
 
             isInitialized = true
+            prewarmTabStatesOffMainThread(tabs.toList())
 
             val activeIdsSnapshot = tabs.map { it.id }
             val activeClosedIdsSnapshot = recentlyClosedTabs.map { it.id }
@@ -2046,9 +2058,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
             val newlyActiveId = tabs[newIndex].id
             reclaimPipTabIfActive(newlyActiveId)
-            if (consumeTabNeedsReload(newlyActiveId)) {
+            val needsReload = consumeTabNeedsReload(newlyActiveId)
+            if (needsReload) {
                 tabs[newIndex] = tabs[newIndex].copy(errorState = null)
                 geckoManager.forceKillSession(newlyActiveId)
+            }
+            val existingSession = geckoManager.peekSession(newlyActiveId)
+            val willColdOpenOrLoad = (existingSession == null || !existingSession.isOpen || needsReload) &&
+                tabs[newIndex].currentURL.let { it.isNotBlank() && it != "about:blank" }
+            if (willColdOpenOrLoad) {
+                loadingTabIds[newlyActiveId] = true
             }
             tabs[newIndex] = tabs[newIndex].copy(state = TabState.ACTIVE)
             _activeTabIndex.value = newIndex
@@ -2791,9 +2810,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun performDownloadEnqueue(params: DownloadParams) {
         updateUI {
             it.copy(
-                isUrlBarVisible = true, isDownloadPanelVisible = true,
-                isTabsPanelVisible = false,
-//                isTabsPanelLock = false,
+                isUrlBarVisible = true,
+                isDownloadPanelVisible = true,
                 isSettingsPanelVisible = false,
                 isAppsPanelVisible = false,
                 isFindInPageVisible = false,
@@ -2801,7 +2819,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 savedPanelState = null
             )
         }
-        updateSettings { it.copy(isTabsPanelLock = false) }
 
         val context = getApplication<Application>()
         val initialFilename =

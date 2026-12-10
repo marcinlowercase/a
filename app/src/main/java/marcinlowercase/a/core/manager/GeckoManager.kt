@@ -197,6 +197,8 @@ class GeckoManager(private val context: Context) {
                   dom.suspend_inactive.enabled: false
                   dom.audiochannel.audioCompeting: false
                   dom.audiochannel.audioCompeting.allAgents: false
+                  dom.ipc.processPrelaunch.enabled: true
+                  dom.ipc.processPrelaunch.fission.number: 1
                 """.trimIndent()
             )
         }
@@ -316,6 +318,17 @@ class GeckoManager(private val context: Context) {
             1 -> 4
             else -> 6
         }
+    }
+
+    fun isSessionBoundToOwner(session: GeckoSession, owner: Any): Boolean {
+        return sessionDelegateOwnerIds[session] == System.identityHashCode(owner)
+    }
+
+    fun prewarmTabStateIfMissing(tabId: Long, inlineSavedState: String?) {
+        if (stateCache.containsKey(tabId) || pendingPersistStates.containsKey(tabId)) return
+        val rawState = inlineSavedState ?: tabManager.loadTabState(tabId) ?: return
+        val parsed = restoreStateFromString(rawState) ?: return
+        stateCache.putIfAbsent(tabId, parsed)
     }
 
     fun shouldLoadInitialUrl(tabId: Long): Boolean {
@@ -651,8 +664,7 @@ class GeckoManager(private val context: Context) {
                 evictOldestInactiveSessions(liveSessionStack.size, activeTabId, protectedMediaTabIds)
             }
 
-            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
-                level == ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> {
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
                 val inactiveCount = liveSessionStack.count {
                     it != activeTabId && !protectedMediaTabIds.contains(it)
                 }
@@ -727,6 +739,7 @@ class GeckoManager(private val context: Context) {
     private var coreExtensionFuture: GeckoResult<WebExtension>? = null
 
     private var uBlockExtension: WebExtension? = null
+    private val cachedExtensions = CopyOnWriteArraySet<WebExtension>()
     var isAdBlockEnabledTarget = true
     private val webNotificationReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -1257,13 +1270,13 @@ class GeckoManager(private val context: Context) {
     private fun ensureUblockOrigin() {
         runtime.webExtensionController.list().accept(
             { extensions ->
+                if (extensions != null) {
+                    cachedExtensions.addAll(extensions)
+                }
                 val existing = extensions?.find { it.id == UBLOCK_ID }
                 if (existing != null) {
-                    // 1. It's already installed! Just configure its enabled/disabled state.
-                    // (GeckoView automatically handles updating it in the background)
                     configureExtension(existing)
                 } else {
-                    // 2. Not installed yet. Fetch the absolute latest version from Mozilla Add-ons (AMO).
                     val latestUblockUrl =
                         "https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi"
                     installRemoteExtension(latestUblockUrl)
@@ -1277,10 +1290,7 @@ class GeckoManager(private val context: Context) {
         runtime.webExtensionController.install(url).accept(
             { extension ->
                 if (extension != null) {
-                    Log.i(
-                        "GeckoExt",
-                        "Successfully downloaded and installed: ${extension.metaData.name}"
-                    )
+                    cachedExtensions.add(extension)
                     configureExtension(extension)
                 }
             },
@@ -1331,12 +1341,12 @@ class GeckoManager(private val context: Context) {
 //            .ensureBuiltIn(uri, FAVICON_ID)
         coreExtensionFuture?.accept(
             { ext ->
-                //Log.i("GeckoExt", "Favicon Fetcher Installed")
-                // SAVE THE REFERENCE
-                coreExtension = ext
+                if (ext != null) {
+                    coreExtension = ext
+                    cachedExtensions.add(ext)
+                }
             },
-            { _ -> //Log.e("GeckoExt", "Favicon Fetcher Failed", e)
-            }
+            { _ -> }
         )
     }
 
@@ -3048,34 +3058,41 @@ class GeckoManager(private val context: Context) {
         }
 
         ensureDelegateAttached()
-        runtime.webExtensionController.list().accept(
-            { extensions ->
-                if (ownerId != null && sessionDelegateOwnerIds[session] != ownerId) return@accept
-                extensions?.forEach { ext ->
-                    session.webExtensionController.setTabDelegate(
-                        ext,
-                        object : WebExtension.SessionTabDelegate {
-                            override fun onUpdateTab(
-                                extension: WebExtension,
-                                sess: GeckoSession,
-                                details: WebExtension.UpdateTabDetails
-                            ): GeckoResult<AllowOrDeny> {
-                                return GeckoResult.fromValue(AllowOrDeny.ALLOW)
-                            }
+        val tabDelegate = object : WebExtension.SessionTabDelegate {
+            override fun onUpdateTab(
+                extension: WebExtension,
+                sess: GeckoSession,
+                details: WebExtension.UpdateTabDetails
+            ): GeckoResult<AllowOrDeny> {
+                return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+            }
 
-                            override fun onCloseTab(
-                                source: WebExtension?,
-                                sess: GeckoSession
-                            ): GeckoResult<AllowOrDeny> {
-                                onCloseTabFun(eventTabId)
-                                return GeckoResult.fromValue(AllowOrDeny.ALLOW)
-                            }
-                        }
-                    )
-                }
-            },
-            { e -> Log.e("GeckoManager", "Failed to list extensions", e) }
-        )
+            override fun onCloseTab(
+                source: WebExtension?,
+                sess: GeckoSession
+            ): GeckoResult<AllowOrDeny> {
+                onCloseTabFun(eventTabId)
+                return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+            }
+        }
+        if (cachedExtensions.isNotEmpty()) {
+            cachedExtensions.forEach { ext ->
+                session.webExtensionController.setTabDelegate(ext, tabDelegate)
+            }
+        } else {
+            runtime.webExtensionController.list().accept(
+                { extensions ->
+                    if (extensions != null) {
+                        cachedExtensions.addAll(extensions)
+                    }
+                    if (ownerId != null && sessionDelegateOwnerIds[session] != ownerId) return@accept
+                    extensions?.forEach { ext ->
+                        session.webExtensionController.setTabDelegate(ext, tabDelegate)
+                    }
+                },
+                { e -> Log.e("GeckoManager", "Failed to list extensions", e) }
+            )
+        }
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLocationChange(
                 session: GeckoSession,

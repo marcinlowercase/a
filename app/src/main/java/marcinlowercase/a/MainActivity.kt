@@ -2341,17 +2341,12 @@ fun BrowserScreen(
                                             isUrlBarVisible = true,
                                             isDownloadPanelVisible = true,
                                             isSyncPanelVisible = false,
-                                            isTabsPanelVisible = false,
-//                                            isTabsPanelLock = false,
                                             isSettingsPanelVisible = false,
                                             isAppsPanelVisible = false,
                                             isFindInPageVisible = false,
                                             isNavPanelVisible = false,
                                             savedPanelState = null
                                         )
-                                    }
-                                    viewModel.updateSettings {
-                                        it.copy(isTabsPanelLock = false)
                                     }
                                 }
                             } catch (e: Exception) {
@@ -3383,9 +3378,10 @@ fun BrowserScreen(
         val offHighlightState = rememberUpdatedState(settings.activeOffHighlight())
         var isAppInForeground by remember { mutableStateOf(true) }
 
-        LaunchedEffect(activeSession) {
-            viewModel.geckoManager.setupDelegates(
-                session = activeSession,
+        val ensureSessionReady: (GeckoSession, Tab) -> Unit = { targetSession, targetTab ->
+            if (!viewModel.geckoManager.isSessionBoundToOwner(targetSession, mainActivity)) {
+                viewModel.geckoManager.setupDelegates(
+                    session = targetSession,
 //                tab = viewModel.activeTab!!,
                 tab = object : MutableState<Tab> { // Bridge for the old delegate code
                     override var value: Tab
@@ -3869,26 +3865,31 @@ fun BrowserScreen(
                 },
                 delegateOwner = mainActivity
             )
+            }
 
-            val currentActiveTab = viewModel.activeTab!!
-            if (!activeSession.isOpen && !viewModel.geckoManager.isEngineManaged(currentActiveTab.id)) {
+            if (!targetSession.isOpen && !viewModel.geckoManager.isEngineManaged(targetTab.id)) {
                 try {
-                    activeSession.open(viewModel.geckoManager.runtime)
+                    targetSession.open(viewModel.geckoManager.runtime)
                 } catch (_: Exception) {
                 }
             }
-            activeSession.setActive(true)
-            viewModel.geckoManager.applyPendingRestore(activeSession)
-            val shouldLoadInitial = viewModel.geckoManager.shouldLoadInitialUrl(currentActiveTab.id)
-            if (!uiState.value.initialLoadDone && initialIntentUrl != null && currentActiveTab.currentURL == initialIntentUrl) {
-                webViewLoad(activeSession, initialIntentUrl, context)
+            targetSession.setActive(true)
+            viewModel.geckoManager.applyPendingRestore(targetSession)
+            val shouldLoadInitial = viewModel.geckoManager.shouldLoadInitialUrl(targetTab.id)
+            if (!uiState.value.initialLoadDone && initialIntentUrl != null && targetTab.currentURL == initialIntentUrl) {
+                webViewLoad(targetSession, initialIntentUrl, context)
                 viewModel.updateUI { it.copy(initialLoadDone = true) }
             } else if (shouldLoadInitial) {
-                val baseLoad = currentActiveTab.currentURL.ifBlank { settings.defaultUrl }
+                val baseLoad = targetTab.currentURL.ifBlank { settings.defaultUrl }
 
                 val urlToLoad = baseLoad.ifBlank { "about:blank" }
-                webViewLoad(activeSession, urlToLoad, context)
+                webViewLoad(targetSession, urlToLoad, context)
             }
+        }
+
+        LaunchedEffect(activeSession) {
+            val currentActiveTab = viewModel.activeTab ?: return@LaunchedEffect
+            ensureSessionReady(activeSession, currentActiveTab)
         }
         var isBrowserVisible by remember { mutableStateOf(true) }
 
@@ -4720,6 +4721,9 @@ fun BrowserScreen(
                                                                     viewModel.sessionRefreshTrigger.intValue++
                                                                 }
                                                             } else if (geckoView.session != activeSession) {
+                                                                if (currentTab != null) {
+                                                                    ensureSessionReady(activeSession, currentTab)
+                                                                }
                                                                 val previousSession = geckoView.session
                                                                 geckoView.releaseSession()
                                                                 if (previousSession != null &&

@@ -49,6 +49,8 @@ import marcinlowercase.a.core.data_class.Tab
 import marcinlowercase.a.core.function.getFaviconUrlFromGoogleServer
 import marcinlowercase.a.ui.viewmodel.LocalBrowserViewModel
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.res.stringResource
 import marcinlowercase.a.core.function.mouseHorizontalPagerScroll
 import marcinlowercase.a.core.function.toDomain
@@ -102,6 +104,8 @@ fun TabItem(
     val viewModel = LocalBrowserViewModel.current
     val settings = viewModel.browserSettings.collectAsState()
     val hapticFeedback = LocalHapticFeedback.current
+    val currentOnClick by rememberUpdatedState(onClick)
+    val currentOnLongClick by rememberUpdatedState(onLongClick)
     Box(
 
         modifier = Modifier
@@ -114,14 +118,12 @@ fun TabItem(
     ) {
         Row(
             modifier = Modifier
-                // Make the entire item clickable
-//                .clickable(onClick = onClick)
                 .pointerInput(Unit) {
                     detectTapGestures(
-                        onTap = { onClick() },
+                        onTap = { currentOnClick() },
                         onLongPress = {
                             hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onLongClick()
+                            currentOnLongClick()
                         }
                     )
                 }
