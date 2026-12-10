@@ -1785,7 +1785,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         val newInstanceTabs = tabs.map { it.copy(state = TabState.BACKGROUND) }.toMutableList()
         if (newInstanceTabs.size > 1) {
-            val nextActiveIndex = if (videoIndex > 0) videoIndex - 1 else 1
+            val nextActiveIndex = if (videoIndex < newInstanceTabs.lastIndex) videoIndex + 1 else videoIndex - 1
             newInstanceTabs[nextActiveIndex] = newInstanceTabs[nextActiveIndex].copy(state = TabState.ACTIVE)
             tabManager.saveTabs(profileId, newInstanceTabs, nextActiveIndex, commit = true)
         } else if (hasIncomingIntentUrl) {
