@@ -1759,25 +1759,25 @@ fun BrowserScreen(
     val webAuthenticationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult(),
         onResult = { result ->
-            if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-                // Pass the FIDO payload back to GeckoView
-                pendingWebAuthenticationResult.value?.complete(result.data)
+            if (result.resultCode == Activity.RESULT_OK) {
+                // pass FIDO result back to GeckoView even if intent data is empty
+                pendingWebAuthenticationResult.value?.complete(result.data ?: Intent())
             } else {
-                // Fails the JavaScript Promise if the user cancels the FIDO prompt
                 pendingWebAuthenticationResult.value?.completeExceptionally(Exception("WebAuthentication canceled or failed"))
             }
             pendingWebAuthenticationResult.value = null
         }
     )
 
-    // Attach the ActivityDelegate to your GeckoRuntime so it can launch the FIDO Intents
-    LaunchedEffect(viewModel.geckoManager.runtime) {
-        viewModel.geckoManager.runtime.activityDelegate = GeckoRuntime.ActivityDelegate { intent ->
+    // keep GeckoRuntime.ActivityDelegate bound to the currently resumed activity
+    val activityLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(activityLifecycleOwner, viewModel.geckoManager.runtime) {
+        val delegate = GeckoRuntime.ActivityDelegate { intent ->
+            pendingWebAuthenticationResult.value?.completeExceptionally(Exception("WebAuthentication superseded"))
             val geckoResult = GeckoResult<Intent>()
             pendingWebAuthenticationResult.value = geckoResult
 
             try {
-                // Start the Google Play Services FIDO dialog
                 val request =
                     androidx.activity.result.IntentSenderRequest.Builder(intent.intentSender)
                         .build()
@@ -1788,6 +1788,21 @@ fun BrowserScreen(
             }
 
             geckoResult
+        }
+        viewModel.geckoManager.runtime.activityDelegate = delegate
+
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                viewModel.geckoManager.runtime.activityDelegate = delegate
+            }
+        }
+        activityLifecycleOwner.lifecycle.addObserver(observer)
+
+        onDispose {
+            activityLifecycleOwner.lifecycle.removeObserver(observer)
+            if (viewModel.geckoManager.runtime.activityDelegate === delegate) {
+                viewModel.geckoManager.runtime.activityDelegate = null
+            }
         }
     }
 
@@ -3534,10 +3549,18 @@ fun BrowserScreen(
 //                            viewModel.pendingPermissionRequest.value = request
 //                        }
                         } else {
+                            val previous = viewModel.pendingPermissionRequest.value
+                            if (previous != null && previous !== request) {
+                                previous.onResult(emptyMap(), viewModel.pendingPermissionRequest)
+                            }
                             viewModel.pendingPermissionRequest.value = request
                         }
 
                     } else {
+                        val previous = viewModel.pendingPermissionRequest.value
+                        if (previous != null && previous !== request) {
+                            previous.onResult(emptyMap(), viewModel.pendingPermissionRequest)
+                        }
                         viewModel.pendingPermissionRequest.value = request
                     }
                 },
@@ -3548,6 +3571,7 @@ fun BrowserScreen(
                             val requestHost = request.origin.toUri().host
 
                             if (newHost != requestHost) {
+                                request.onResult(emptyMap(), viewModel.pendingPermissionRequest)
                                 viewModel.pendingPermissionRequest.value = null
                             }
                         }
@@ -4082,10 +4106,11 @@ fun BrowserScreen(
                             safeGeckoView?.detachKeyboard()
                             keyboardController?.hide()
 
+                            val isWebAuthnPending = pendingWebAuthenticationResult.value != null
                             val isPlayingBackgroundMedia = !closedPipManually &&
                                     allowBackground &&
                                     viewModel.geckoManager.isSessionProtectedMedia(currentActiveSession)
-                            if (isPlayingBackgroundMedia) {
+                            if (isPlayingBackgroundMedia || isWebAuthnPending) {
                                 currentActiveSession.setActive(true)
                             } else {
                                 currentActiveSession.setActive(false)

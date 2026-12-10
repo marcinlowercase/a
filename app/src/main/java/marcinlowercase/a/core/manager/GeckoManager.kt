@@ -188,8 +188,6 @@ class GeckoManager(private val context: Context) {
                   gfx.webgpu.force-enabled: true
                   gfx.webgpu.ignore-blocklist: true
                   gfx.webrender.all: true
-                  gfx.webrender.compositor: true
-                  gfx.webrender.compositor.force-enabled: true
                   layers.acceleration.force-enabled: true
                   dom.webgpu.workers.enabled: true
                   media.block-autoplay-until-in-foreground: false
@@ -198,7 +196,8 @@ class GeckoManager(private val context: Context) {
                   dom.audiochannel.audioCompeting: false
                   dom.audiochannel.audioCompeting.allAgents: false
                   dom.ipc.processPrelaunch.enabled: true
-                  dom.ipc.processPrelaunch.fission.number: 1
+                  fission.webContentIsolationStrategy: 0
+                  security.webauthn.related_origin_requests_mode: 1
                 """.trimIndent()
             )
         }
@@ -211,16 +210,33 @@ class GeckoManager(private val context: Context) {
                     org.mozilla.geckoview.ContentBlocking.AntiTracking.CRYPTOMINING or
                     org.mozilla.geckoview.ContentBlocking.AntiTracking.FINGERPRINTING
             )
+            .cookieBehavior(
+                org.mozilla.geckoview.ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS
+            )
+            .cookieBehaviorPrivateMode(
+                org.mozilla.geckoview.ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS
+            )
+            .enhancedTrackingProtectionLevel(
+                org.mozilla.geckoview.ContentBlocking.EtpLevel.DEFAULT
+            )
+            .allowListBaselineTrackingProtection(true)
+            .allowListConvenienceTrackingProtection(true)
+            .safeBrowsing(org.mozilla.geckoview.ContentBlocking.SafeBrowsing.DEFAULT)
             .build()
 
         val settings = GeckoRuntimeSettings.Builder()
             .configFilePath(configFile.absolutePath)
             .aboutConfigEnabled(true)
+            .enterpriseRootsEnabled(true)
             .inputAutoZoomEnabled(false)
             .contentBlocking(contentBlocking)
             .consoleOutput(marcinlowercase.a.BuildConfig.DEBUG)
             .build()
-        GeckoRuntime.create(context, settings)
+        GeckoRuntime.create(context, settings).apply {
+            this.settings.setWebContentIsolationStrategy(
+                GeckoRuntimeSettings.STRATEGY_ISOLATE_NOTHING
+            )
+        }
     }
     private val tabManager = TabManager(context)
     private val stateIoDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()

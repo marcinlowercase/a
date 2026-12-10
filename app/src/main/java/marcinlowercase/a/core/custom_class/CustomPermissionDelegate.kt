@@ -11,12 +11,14 @@ import marcinlowercase.a.core.constant.drm_access_permission
 import marcinlowercase.a.core.constant.generic_location_permission
 import marcinlowercase.a.core.constant.generic_notification_permission
 import marcinlowercase.a.core.constant.persistent_storage_permission
+import marcinlowercase.a.core.constant.storage_access_permission
 import marcinlowercase.a.core.data_class.CustomPermissionRequest
 import marcinlowercase.a.core.data_class.SiteSettings
 import marcinlowercase.a.core.data_class.Tab
 import marcinlowercase.a.core.function.toDomain
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
+import java.util.concurrent.atomic.AtomicBoolean
 
 class CustomPermissionDelegate(
     // The callback to trigger the UI update in the Composable remains the same
@@ -60,6 +62,7 @@ class CustomPermissionDelegate(
 
             // Create an asynchronous result to wait for the user's interaction
             val result = GeckoResult<Int?>()
+            val completed = AtomicBoolean(false)
             val permissionName = context.getString(R.string.desc_permission_location)
 
             val customRequest = CustomPermissionRequest(
@@ -73,16 +76,15 @@ class CustomPermissionDelegate(
                     Manifest.permission.ACCESS_COARSE_LOCATION
                 ),
                 onResult = { permissionsMap, pendingRequest ->
+                    if (completed.compareAndSet(false, true)) {
+                        val isGranted = permissionsMap[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+                                permissionsMap[Manifest.permission.ACCESS_COARSE_LOCATION] == true
 
-                    // The user clicked Allow/Deny and Android system permission (if needed) was handled.
-                    // The MainActivity automatically updates the ViewModel based on this map.
-                    val isGranted = permissionsMap[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-                            permissionsMap[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-
-                    if (isGranted) {
-                        result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW)
-                    } else {
-                        result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+                        if (isGranted) {
+                            result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW)
+                        } else {
+                            result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+                        }
                     }
 
                     pendingRequest.value = null
@@ -128,6 +130,7 @@ class CustomPermissionDelegate(
             }
 
             val result = GeckoResult<Int?>()
+            val completed = AtomicBoolean(false)
 
             val permissionName = context.getString(R.string.desc_permission_notifications)
 
@@ -135,19 +138,18 @@ class CustomPermissionDelegate(
                 origin = perm.uri,
                 title = permissionName,
                 rationale = "This site wants to send you notifications.",
-                iconResAllow = R.drawable.ic_notifications, // Ensure you have this drawable
-                iconResDeny = R.drawable.ic_notifications_off, // Ensure you have this drawable
+                iconResAllow = R.drawable.ic_notifications,
+                iconResDeny = R.drawable.ic_notifications_off,
                 permissionsToRequest = listOf(notificationPermissionKey),
                 onResult = { permissionsMap, pendingRequest ->
+                    if (completed.compareAndSet(false, true)) {
+                        val isGranted = permissionsMap[notificationPermissionKey] == true
 
-                    // The MainActivity automatically saves the permissionsMap into the ViewModel!
-                    // We just need to check the result here to complete the Gecko prompt.
-                    val isGranted = permissionsMap[notificationPermissionKey] == true
-
-                    if (isGranted) {
-                        result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW)
-                    } else {
-                        result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+                        if (isGranted) {
+                            result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW)
+                        } else {
+                            result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+                        }
                     }
 
                     pendingRequest.value = null
@@ -176,6 +178,7 @@ class CustomPermissionDelegate(
             }
 
             val result = GeckoResult<Int?>()
+            val completed = AtomicBoolean(false)
 
             val permissionName = context.getString(R.string.desc_permission_storage)
 
@@ -183,19 +186,18 @@ class CustomPermissionDelegate(
                 origin = perm.uri,
                 title = permissionName,
                 rationale = "This site wants to store data persistently to work offline or save local data.",
-                // Feel free to replace these with actual save/deny icons (e.g., R.drawable.ic_save)
                 iconResAllow = R.drawable.ic_persistent_storage,
                 iconResDeny = R.drawable.ic_persistent_storage_deny,
                 permissionsToRequest = listOf(storagePermissionKey),
                 onResult = { permissionsMap, pendingRequest ->
+                    if (completed.compareAndSet(false, true)) {
+                        val isGranted = permissionsMap[storagePermissionKey] == true
 
-                    // Your MainActivity automatically updates the ViewModel based on this map.
-                    val isGranted = permissionsMap[storagePermissionKey] == true
-
-                    if (isGranted) {
-                        result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW)
-                    } else {
-                        result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+                        if (isGranted) {
+                            result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW)
+                        } else {
+                            result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+                        }
                     }
 
                     pendingRequest.value = null
@@ -224,6 +226,7 @@ class CustomPermissionDelegate(
             }
 
             val result = GeckoResult<Int?>()
+            val completed = AtomicBoolean(false)
 
             val permissionTitle = context.getString(R.string.desc_permission_drm)
 
@@ -231,20 +234,59 @@ class CustomPermissionDelegate(
                 origin = perm.uri,
                 title = permissionTitle,
                 rationale = "This site wants to play protected/encrypted media (DRM).",
-                // Feel free to replace these with play/lock icons (e.g., R.drawable.ic_play_circle)
                 iconResAllow = R.drawable.ic_media_output,
                 iconResDeny = R.drawable.ic_media_output_off,
                 permissionsToRequest = listOf(drmPermissionKey),
                 onResult = { permissionsMap, pendingRequest ->
+                    if (completed.compareAndSet(false, true)) {
+                        val isGranted = permissionsMap[drmPermissionKey] == true
 
-                    val isGranted = permissionsMap[drmPermissionKey] == true
-
-                    if (isGranted) {
-                        result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW)
-                    } else {
-                        result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+                        if (isGranted) {
+                            result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW)
+                        } else {
+                            result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+                        }
                     }
 
+                    pendingRequest.value = null
+                },
+                isSystemRequest = false
+            )
+
+            onShowRequest(customRequest)
+            return result
+        }
+
+        if (perm.permission == GeckoSession.PermissionDelegate.PERMISSION_STORAGE_ACCESS) {
+            val domain = perm.uri.toDomain()
+            val decision = siteSettings[domain]?.permissionDecisions?.get(storage_access_permission)
+
+            if (decision == false) {
+                return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+            } else if (decision == true) {
+                return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW)
+            }
+
+            val result = GeckoResult<Int?>()
+            val completed = AtomicBoolean(false)
+            val permissionTitle = context.getString(R.string.desc_permission_storage_access)
+
+            val customRequest = CustomPermissionRequest(
+                origin = perm.uri,
+                title = permissionTitle,
+                rationale = "allow $domain to access cookies and site data while embedded.",
+                iconResAllow = R.drawable.ic_link,
+                iconResDeny = R.drawable.ic_link_off,
+                permissionsToRequest = listOf(storage_access_permission),
+                onResult = { permissionsMap, pendingRequest ->
+                    if (completed.compareAndSet(false, true)) {
+                        val isGranted = permissionsMap[storage_access_permission] == true
+                        if (isGranted) {
+                            result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW)
+                        } else {
+                            result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+                        }
+                    }
                     pendingRequest.value = null
                 },
                 isSystemRequest = false
@@ -333,23 +375,24 @@ class CustomPermissionDelegate(
 //
 //        }
 
+        val completed = AtomicBoolean(false)
         val customRequest = CustomPermissionRequest(
             origin = tab.value.currentURL,
             title = requestTitle,
             rationale = requestRationale,
-            iconResAllow = requestAllowIcon, // Make sure you have these drawables
+            iconResAllow = requestAllowIcon,
             iconResDeny = requestDenyIcon,
             permissionsToRequest = permissions.toList(),
             onResult = { permissionsMap, pendingRequest ->
-                // This is the final step, after the user interacts with the system dialog.
-                if (permissionsMap.any { it.value }) {
-                    // Tell GeckoView the app permission was granted.
-                    callback.grant()
-                    Log.i("marcPerm", "onAndroidPermissionsRequest: granted")
-
+                if (completed.compareAndSet(false, true)) {
+                    if (permissionsMap.any { it.value }) {
+                        callback.grant()
+                        Log.i("marcPerm", "onAndroidPermissionsRequest: granted")
+                    } else {
+                        callback.reject()
+                        pendingRequest.value = null
+                    }
                 } else {
-                    // Tell GeckoView the app permission was denied.
-                    callback.reject()
                     pendingRequest.value = null
                 }
             }

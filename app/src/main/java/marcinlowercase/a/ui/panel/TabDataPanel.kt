@@ -48,6 +48,7 @@ import marcinlowercase.a.core.constant.generic_notification_permission
 import marcinlowercase.a.core.constant.google_drive_access_permission
 import marcinlowercase.a.core.constant.local_file_storage_permission
 import marcinlowercase.a.core.constant.persistent_storage_permission
+import marcinlowercase.a.core.constant.storage_access_permission
 import marcinlowercase.a.core.function.toDomain
 import marcinlowercase.a.ui.component.CustomIconButton
 import marcinlowercase.a.ui.viewmodel.LocalBrowserViewModel
@@ -67,7 +68,8 @@ private fun resolvePermissionVisual(permission: String): Triple<Int, Int, Int> =
     Manifest.permission.CAMERA -> Triple(R.drawable.ic_camera_on, R.drawable.ic_camera_off, R.string.desc_permission_camera)
     Manifest.permission.RECORD_AUDIO -> Triple(R.drawable.ic_mic_on, R.drawable.ic_mic_off, R.string.desc_permission_microphone)
     Manifest.permission.POST_NOTIFICATIONS, generic_notification_permission -> Triple(R.drawable.ic_notifications, R.drawable.ic_notifications_off, R.string.desc_permission_notifications)
-    persistent_storage_permission -> Triple(R.drawable.ic_persistent_storage, R.drawable.ic_persistent_storage_deny, R.string.desc_permission_storage)
+     persistent_storage_permission -> Triple(R.drawable.ic_persistent_storage, R.drawable.ic_persistent_storage_deny, R.string.desc_permission_storage)
+    storage_access_permission -> Triple(R.drawable.ic_link, R.drawable.ic_link_off, R.string.desc_permission_storage_access)
     drm_access_permission -> Triple(R.drawable.ic_media_output, R.drawable.ic_media_output_off, R.string.desc_permission_drm)
     leave_site_permission -> Triple(R.drawable.ic_open_in_new, R.drawable.ic_open_in_new_off, R.string.desc_permission_leave)
     else -> Triple(R.drawable.ic_bug, R.drawable.ic_bug, R.string.desc_permission_unknown)
@@ -302,8 +304,9 @@ fun TabDataPanel(
 
                                                     Manifest.permission.CAMERA -> Triple(R.drawable.ic_camera_on, R.drawable.ic_camera_off, R.string.desc_permission_camera)
                                                     Manifest.permission.RECORD_AUDIO -> Triple(R.drawable.ic_mic_on, R.drawable.ic_mic_off, R.string.desc_permission_microphone)
-                                                    Manifest.permission.POST_NOTIFICATIONS, generic_notification_permission -> Triple(R.drawable.ic_notifications, R.drawable.ic_notifications_off, R.string.desc_permission_notifications)
+                                                  Manifest.permission.POST_NOTIFICATIONS, generic_notification_permission -> Triple(R.drawable.ic_notifications, R.drawable.ic_notifications_off, R.string.desc_permission_notifications)
                                                     persistent_storage_permission -> Triple(R.drawable.ic_persistent_storage, R.drawable.ic_persistent_storage_deny, R.string.desc_permission_storage)
+                                                    storage_access_permission -> Triple(R.drawable.ic_link, R.drawable.ic_link_off, R.string.desc_permission_storage_access)
                                                     drm_access_permission -> Triple(R.drawable.ic_media_output, R.drawable.ic_media_output_off, R.string.desc_permission_drm)
                                                     leave_site_permission -> Triple(R.drawable.ic_open_in_new, R.drawable.ic_open_in_new_off, R.string.desc_permission_leave)
                                                     else -> Triple(R.drawable.ic_bug, R.drawable.ic_bug, R.string.desc_permission_unknown)
