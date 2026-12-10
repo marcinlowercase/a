@@ -3208,9 +3208,6 @@ fun BrowserScreen(
                             isTabDataPanelVisible = false
                         )
                     }
-                    viewModel.updateSettings {
-                        it.copy(isTabsPanelLock = false)
-                    }
                 }
             }
         }

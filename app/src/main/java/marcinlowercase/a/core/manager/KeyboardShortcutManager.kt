@@ -524,6 +524,7 @@ class KeyboardShortcutManager(private val context: Context) {
                         isBottomPanelVisible = true,
                         isUrlOverlayBoxVisible = true,
                         isDownloadPanelVisible = true,
+                        isTabsPanelVisible = viewModel.browserSettings.value.isTabsPanelLock,
                         isOptionsPanelVisible = false,
                         isAppsPanelVisible = false,
                         isSettingsPanelVisible = false,
