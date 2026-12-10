@@ -315,6 +315,24 @@ open class MainActivity : ComponentActivity() {
             }
         }
 
+        fun closeOtherPipBrowserInstances(excluding: MainActivity): Boolean {
+            var closedAny = false
+            pruneDeadInstances().forEach { inst ->
+                if (inst !== excluding &&
+                    !inst.isFinishing &&
+                    !inst.isDestroyed &&
+                    !inst.isStandaloneWindow() &&
+                    (isActivityInPip(inst) || inst.isPipIsolatedWindow())
+                ) {
+                    if (inst.isPipIsolatedWindow()) {
+                        inst.finishIsolatedPipWindow(forceCloseSession = false)
+                        closedAny = true
+                    }
+                }
+            }
+            return closedAny
+        }
+
         fun findHostActivityClassNameForTab(tabId: Long?): String? {
             if (tabId == null) return null
             return pruneDeadInstances().firstOrNull {
@@ -492,6 +510,7 @@ open class MainActivity : ComponentActivity() {
         isMergingIntoOtherInstance = true
         val state = viewModel.releaseStateForMergeIntoPipInstance()
         activeGeckoView?.releaseSession()
+        (application as CustomApplication).geckoManager.clearDelegatesForOwner(this)
         finishAndRemoveTask()
         return state
     }
@@ -544,11 +563,15 @@ open class MainActivity : ComponentActivity() {
         viewModel.isPipIsolatedMode.value = false
         activeGeckoView?.releaseSession()
         ownedTabs.forEach { tab ->
-            gm.setPipMode(false, gm.peekSession(tab.id))
-            gm.unmarkPipIsolatedTab(tab.id)
+            val session = gm.peekSession(tab.id)
+            gm.setPipMode(false, session)
+            gm.sendVideoCommandForTab(tab.id, "pause")
+            gm.sendVideoCommandForTab(tab.id, "exit_fullscreen_speed")
+            gm.clearMediaProtectionForClosedPipTab(tab.id)
             if (!forceCloseSession && isTabOwnedByOtherInstance(tab.id, this)) {
+                gm.markTabNeedsExitFullscreen(tab.id)
                 gm.flushAndPersistTabState(tab.id)
-                gm.peekSession(tab.id)?.let { s ->
+                session?.let { s ->
                     if (s.isOpen) {
                         s.exitFullScreen()
                         s.setActive(false)
@@ -890,6 +913,7 @@ open class MainActivity : ComponentActivity() {
                 gm.stopAllMediaImmediate()
             }
         }
+        gm.clearDelegatesForOwner(this)
     }
 
     @SuppressLint("RestrictedApi")
@@ -1238,6 +1262,7 @@ open class MainActivity : ComponentActivity() {
         val allowBackground = viewModel.browserSettings.value.isEnabledBackgroundPlayback
 
         if (isCurrentlyFullscreen && allowBackground && isSystemPipAllowed()) {
+            val hadOtherPip = closeOtherPipBrowserInstances(this)
             // cancel any in-progress touch on geckoview so hold-to-2x does not stick during swipe home
             activeGeckoView?.let { gv ->
                 val now = android.os.SystemClock.uptimeMillis()
@@ -1250,7 +1275,7 @@ open class MainActivity : ComponentActivity() {
             viewModel.geckoManager.setPipMode(true, activeGeckoView?.session)
             isEnteringPip = true
 
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || hadOtherPip) {
                 enterPip()
             }
         }
@@ -1279,6 +1304,7 @@ open class MainActivity : ComponentActivity() {
         viewModel.geckoManager.setPipMode(isInPictureInPictureMode, activeGeckoView?.session)
 
         if (isInPictureInPictureMode) {
+            closeOtherPipBrowserInstances(this)
             wasInPipMode = true
             wasPipDismissed = false
             isEnteringPip = false
@@ -1361,6 +1387,7 @@ open class MainActivity : ComponentActivity() {
         val allowBackground = viewModel.browserSettings.value.isEnabledBackgroundPlayback
 
         if (isCurrentlyFullscreen && allowBackground && isScreenOn && !isFinishing && !isInPictureInPictureMode && !isPipMode && isSystemPipAllowed()) {
+            closeOtherPipBrowserInstances(this)
             isEnteringPip = true
             gm.setPipMode(true, activeGeckoView?.session)
         }
@@ -1426,7 +1453,13 @@ fun BrowserScreen(
     }
 
     val uiState = viewModel.uiState.collectAsState()
-    val isFirstModeLoad = settings.isFirstLoadForMode(uiState.value.windowMode)
+    val isInPipOrVideoFullscreen = isPipMode ||
+        mainActivity.isInPictureInPictureMode ||
+        mainActivity.isEnteringPip ||
+        mainActivity.isCurrentlyFullscreen ||
+        uiState.value.isOnFullscreenVideo
+    val isFirstModeLoad = !isInPipOrVideoFullscreen &&
+        settings.isFirstLoadForMode(uiState.value.windowMode)
 
     viewModel.initializeTabs(initialIntentUrl)
     if (mainActivity.isReclaimingPipTab || mainActivity.isClosingIsolatedPipWindow || mainActivity.isMergingIntoOtherInstance || viewModel.activeTab == null) {
@@ -2970,11 +3003,39 @@ fun BrowserScreen(
             label = "PiP Resize Blur Animation"
         )
 
-        LaunchedEffect(activity.isInMultiWindowMode, isBubbleMode(activity), isPipMode) {
-            if (activity.isInPictureInPictureMode || isPipMode || mainActivity.isEnteringPip) {
+        LaunchedEffect(
+            activity.isInMultiWindowMode,
+            isBubbleMode(activity),
+            isPipMode,
+            mainActivity.isEnteringPip,
+            mainActivity.isCurrentlyFullscreen,
+            uiState.value.isOnFullscreenVideo
+        ) {
+            if (activity.isInPictureInPictureMode ||
+                isPipMode ||
+                mainActivity.isEnteringPip ||
+                mainActivity.isCurrentlyFullscreen ||
+                uiState.value.isOnFullscreenVideo
+            ) {
+                if (uiState.value.windowMode != WindowMode.FULLSCREEN) {
+                    viewModel.updateUI { it.copy(windowMode = WindowMode.FULLSCREEN) }
+                    viewModel.updateSettings { it.copy(currentCornerRadius = settings.hardwareCornerRadius) }
+                }
                 return@LaunchedEffect
             }
-            if (!uiState.value.isUrlBarVisible && !mainActivity.isCurrentlyFullscreen && !uiState.value.isOnFullscreenVideo) {
+            val graceRemainingMs = mainActivity.pipTransitionGraceUntilMs - System.currentTimeMillis()
+            if (graceRemainingMs > 0L) {
+                delay(graceRemainingMs.milliseconds)
+            }
+            if (activity.isInPictureInPictureMode ||
+                isPipMode ||
+                mainActivity.isEnteringPip ||
+                mainActivity.isCurrentlyFullscreen ||
+                uiState.value.isOnFullscreenVideo
+            ) {
+                return@LaunchedEffect
+            }
+            if (!uiState.value.isUrlBarVisible) {
                 viewModel.updateUI { it.copy(isUrlBarVisible = true) }
             }
             if (activity.isInMultiWindowMode) {
@@ -3655,6 +3716,7 @@ fun BrowserScreen(
 
 
                 onFullScreenFun = { isFullscreen ->
+                    if (!mainActivity.isClosingIsolatedPipWindow && !mainActivity.isReclaimingPipTab && !mainActivity.isFinishing && !mainActivity.isDestroyed) {
                     viewModel.updateUI {
                         it.copy(
                             isMediaControlPanelDisplayed = isFullscreen,
@@ -3689,6 +3751,9 @@ fun BrowserScreen(
                             viewModel.geckoManager.sendVideoCommand("exit_fullscreen_speed")
                             mainActivity.updateVideoAspectRatio(16, 9)
                         }
+                        if (isFullscreen) {
+                            MainActivity.closeOtherPipBrowserInstances(mainActivity)
+                        }
                         mainActivity.isCurrentlyFullscreen = isFullscreen
                         mainActivity.updatePipParams(isFullscreen && settingsState.value.isEnabledBackgroundPlayback)
 
@@ -3716,6 +3781,7 @@ fun BrowserScreen(
                                 hideBackSquare(true)
                             }
                         }
+                    }
                     }
                 },
                 onSessionCrash = { crashedId ->
@@ -3799,7 +3865,8 @@ fun BrowserScreen(
                     mainActivity.runOnUiThread {
                         mainActivity.updateVideoAspectRatio(w, h)
                     }
-                }
+                },
+                delegateOwner = mainActivity
             )
 
             val currentActiveTab = viewModel.activeTab!!
@@ -4668,6 +4735,13 @@ fun BrowserScreen(
                                                                 geckoView.wakeCompositor()
                                                             }
                                                             if (currentTab != null) {
+                                                                if (viewModel.geckoManager.consumeTabNeedsExitFullscreen(currentTab.id)) {
+                                                                    geckoView.post {
+                                                                        if (activeSession.isOpen) {
+                                                                            activeSession.exitFullScreen()
+                                                                        }
+                                                                    }
+                                                                }
                                                                 val reclaimedWasPlaying = viewModel.geckoManager.consumeTabReclaimedFromPip(currentTab.id)
                                                                 if (reclaimedWasPlaying != null) {
                                                                     geckoView.post {

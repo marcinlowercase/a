@@ -242,7 +242,9 @@ fun isBubbleMode(activity: Activity?): Boolean {
 
         Log.i("mrcHello", "mode $mode")
         Log.i("mrcHello", "")
-        // 5 = WINDOWING_MODE_FREEFORM (Floating Window / Pop-up view)
+        // ignore pinned pip windowing mode even before isInPictureInPictureMode flips
+        if (mode == 2) return false
+        // freeform floating window mode
         if (mode == 5) return true
     } catch (_: Exception) {
         // Fallback if reflection fails

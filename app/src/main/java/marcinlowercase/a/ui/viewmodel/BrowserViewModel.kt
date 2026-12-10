@@ -207,7 +207,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private fun setupPrefsListener(profileId: String) {
         val context = getApplication<Application>()
 
-        // Listen to Global Prefs (Corner Radius, Padding, etc.)
+        globalPrefs?.unregisterOnSharedPreferenceChangeListener(prefsListener)
         globalPrefs = context.getSharedPreferences("BrowserPrefs", Context.MODE_PRIVATE)
         globalPrefs?.registerOnSharedPreferenceChangeListener(prefsListener)
 
@@ -3492,6 +3492,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
     //endregion
+
+    override fun onCleared() {
+        super.onCleared()
+        syncJob?.cancel()
+        saveJob?.cancel()
+        descriptionJob?.cancel()
+        pendingTrimJob?.cancel()
+        tabStateSaveJobs.values.forEach { it.cancel() }
+        tabStateSaveJobs.clear()
+        globalPrefs?.unregisterOnSharedPreferenceChangeListener(prefsListener)
+        currentProfilePrefs?.unregisterOnSharedPreferenceChangeListener(prefsListener)
+    }
 
     init {
         geckoManager.setAdBlockEnabled(_browserSettings.value.isAdBlockEnabled)

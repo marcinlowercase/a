@@ -243,6 +243,7 @@ class GeckoManager(private val context: Context) {
     private val sessionPool = mutableStateMapOf<Long, GeckoSession>()
     private val sessionTabIdMap = mutableMapOf<GeckoSession, Long>()
     private val sessionProfileMap = mutableMapOf<GeckoSession, String>()
+    private val sessionDelegateOwnerIds = mutableMapOf<GeckoSession, Int>()
     private val playingMediaSessions = mutableSetOf<GeckoSession>()
     private val mediaGraceDeadlinesMs = mutableMapOf<GeckoSession, Long>()
     private val sessionLatestMediaSession = mutableMapOf<GeckoSession, MediaSession>()
@@ -255,6 +256,15 @@ class GeckoManager(private val context: Context) {
     private val activePipSessions = mutableSetOf<GeckoSession>()
     private val fullscreenSessions = mutableSetOf<GeckoSession>()
     private val pendingReclaimedPipTabs = ConcurrentHashMap<Long, Boolean>()
+    private val pendingExitFullscreenTabIds = ConcurrentHashMap.newKeySet<Long>()
+
+    fun markTabNeedsExitFullscreen(tabId: Long) {
+        pendingExitFullscreenTabIds.add(tabId)
+    }
+
+    fun consumeTabNeedsExitFullscreen(tabId: Long): Boolean {
+        return pendingExitFullscreenTabIds.remove(tabId)
+    }
 
     fun registerPipIsolatedTab(tabId: Long) {
         pipIsolatedTabIds.add(tabId)
@@ -265,6 +275,21 @@ class GeckoManager(private val context: Context) {
     }
 
     fun getPipIsolatedTabIds(): Set<Long> = pipIsolatedTabIds.toSet()
+
+    fun clearMediaProtectionForClosedPipTab(tabId: Long) {
+        pipIsolatedTabIds.remove(tabId)
+        val session = sessionPool[tabId] ?: return
+        playingMediaSessions.remove(session)
+        mediaGraceDeadlinesMs.remove(session)
+        activePipSessions.remove(session)
+        fullscreenSessions.remove(session)
+        if (currentFullscreenSession == session) {
+            currentFullscreenSession = fullscreenSessions.lastOrNull()
+        }
+        if (activeSilentVideoSession == session) {
+            activeSilentVideoSession = null
+        }
+    }
 
     fun markTabReclaimedFromPip(tabId: Long, wasPlaying: Boolean) {
         pendingReclaimedPipTabs[tabId] = wasPlaying
@@ -360,6 +385,9 @@ class GeckoManager(private val context: Context) {
         liveSessionStack.remove(tab.id)
         loadedOrRestoredSessionIds.remove(tab.id)
         engineManagedSessionIds.remove(tab.id)
+        pendingExitFullscreenTabIds.remove(tab.id)
+        pendingReclaimedPipTabs.remove(tab.id)
+        pipIsolatedTabIds.remove(tab.id)
         val sessionToClose = sessionPool.remove(tab.id)
         if (sessionToClose == null) {
             saveTabStateOffMainThread(tab.id, clearFromCacheAfterWrite = true)
@@ -517,8 +545,9 @@ class GeckoManager(private val context: Context) {
     private fun cleanupMediaTrackingForSession(session: GeckoSession) {
         playingMediaSessions.remove(session)
         mediaGraceDeadlinesMs.remove(session)
-        sessionLatestMediaSession.remove(session)
+        sessionLatestMediaSession.remove(session)?.let { sessionMediaMap.remove(it) }
         sessionTabIdMap.remove(session)
+        sessionDelegateOwnerIds.remove(session)
         pendingRestoreStates.remove(session)
         sessionsAwaitingRestorePaint.remove(session)
         activePipSessions.remove(session)
@@ -659,6 +688,8 @@ class GeckoManager(private val context: Context) {
     private fun evictSession(tabId: Long): Boolean {
         liveSessionStack.remove(tabId)
         loadedOrRestoredSessionIds.remove(tabId)
+        pendingExitFullscreenTabIds.remove(tabId)
+        pendingReclaimedPipTabs.remove(tabId)
         saveTabStateOffMainThread(tabId, clearFromCacheAfterWrite = true)
 
         val sessionToClose = sessionPool.remove(tabId) ?: return false
@@ -1393,6 +1424,9 @@ class GeckoManager(private val context: Context) {
         for (id in idsToClose) {
             liveSessionStack.remove(id)
             loadedOrRestoredSessionIds.remove(id)
+            pendingExitFullscreenTabIds.remove(id)
+            pendingReclaimedPipTabs.remove(id)
+            pipIsolatedTabIds.remove(id)
             val cachedState = stateCache.remove(id)
             if (cachedState != null) {
                 tabManager.saveTabStateAsync(id, cachedState.toString())
@@ -1484,9 +1518,14 @@ class GeckoManager(private val context: Context) {
         playingMediaSessions.clear()
         mediaGraceDeadlinesMs.clear()
         sessionLatestMediaSession.clear()
+        sessionMediaMap.clear()
+        sessionDelegateOwnerIds.clear()
         activePipSessions.clear()
         fullscreenSessions.clear()
         pipIsolatedTabIds.clear()
+        pendingReclaimedPipTabs.clear()
+        pendingExitFullscreenTabIds.clear()
+        handledSeekCmdIds.clear()
         pendingRestoreStates.clear()
         sessionsAwaitingRestorePaint.clear()
         liveSessionStack.clear()
@@ -1512,6 +1551,9 @@ class GeckoManager(private val context: Context) {
     fun closeSession(tab: Tab) {
         liveSessionStack.remove(tab.id)
         loadedOrRestoredSessionIds.remove(tab.id)
+        pendingExitFullscreenTabIds.remove(tab.id)
+        pendingReclaimedPipTabs.remove(tab.id)
+        pipIsolatedTabIds.remove(tab.id)
         val sessionToClose = sessionPool.remove(tab.id)
         if (sessionToClose != null) {
             closedSessions.add(sessionToClose)
@@ -1619,6 +1661,8 @@ class GeckoManager(private val context: Context) {
         engineManagedSessionIds.remove(tabId)
         liveSessionStack.remove(tabId)
         loadedOrRestoredSessionIds.remove(tabId)
+        pendingExitFullscreenTabIds.remove(tabId)
+        pendingReclaimedPipTabs.remove(tabId)
         saveTabStateOffMainThread(tabId)
         cleanupMediaTrackingForSession(session)
         if (session == activeMediaGeckoSession || session == activeSilentVideoSession || session == currentFullscreenSession) {
@@ -1649,6 +1693,9 @@ class GeckoManager(private val context: Context) {
         engineManagedSessionIds.remove(tabId)
         liveSessionStack.remove(tabId)
         loadedOrRestoredSessionIds.remove(tabId)
+        pendingExitFullscreenTabIds.remove(tabId)
+        pendingReclaimedPipTabs.remove(tabId)
+        pipIsolatedTabIds.remove(tabId)
         saveTabStateOffMainThread(tabId)
         val session = sessionPool.remove(tabId)
         if (session != null) {
@@ -2217,6 +2264,52 @@ class GeckoManager(private val context: Context) {
 
         vibrator.vibrate(effect)
     }
+    fun clearDelegatesForOwner(owner: Any) {
+        val ownerId = System.identityHashCode(owner)
+        val targets = sessionPool.entries.filter { (_, session) ->
+            sessionDelegateOwnerIds[session] == ownerId
+        }
+        if (targets.isEmpty()) return
+
+        targets.forEach { (tabId, session) ->
+            sessionDelegateOwnerIds.remove(session)
+            session.navigationDelegate = null
+            session.progressDelegate = null
+            session.historyDelegate = null
+            session.compositorScrollDelegate = null
+            session.permissionDelegate = null
+            session.promptDelegate = null
+            if (!isSessionProtectedMedia(session)) {
+                session.mediaSessionDelegate = null
+            }
+            session.contentDelegate = object : GeckoSession.ContentDelegate {
+                override fun onCrash(s: GeckoSession) {
+                    handleSessionDeath(s, tabId)
+                }
+
+                override fun onKill(s: GeckoSession) {
+                    handleSessionDeath(s, tabId)
+                }
+            }
+            coreExtension?.let { ext ->
+                session.webExtensionController.setMessageDelegate(ext, null, "browser")
+            }
+        }
+
+        runtime.webExtensionController.list().accept(
+            { extensions ->
+                extensions?.forEach { ext ->
+                    targets.forEach { (_, session) ->
+                        if (sessionDelegateOwnerIds[session] == null && !isSessionDead(session) && session.isOpen) {
+                            session.webExtensionController.setTabDelegate(ext, null)
+                        }
+                    }
+                }
+            },
+            { }
+        )
+    }
+
     fun setupDelegates(
         session: GeckoSession,
         tab: MutableState<Tab>,
@@ -2264,12 +2357,16 @@ class GeckoManager(private val context: Context) {
         onContentPaintedFun: (Long) -> Unit = {},
         onScrollChangedFun: (Long) -> Unit = {},
         onVisualChangeFun: (tabId: Long, topBgHex: String?, bottomBgHex: String?) -> Unit = { _, _, _ -> },
-        onVideoAspectRatioFun: (width: Int, height: Int) -> Unit = { _, _ -> }
-
-
+        onVideoAspectRatioFun: (width: Int, height: Int) -> Unit = { _, _ -> },
+        delegateOwner: Any? = null
     ) {
-        //Log.i("NewTabFlow", "setupDelegates")
         val eventTabId = tab.value.id
+        val ownerId = delegateOwner?.let { System.identityHashCode(it) }
+        if (ownerId != null) {
+            sessionDelegateOwnerIds[session] = ownerId
+        } else {
+            sessionDelegateOwnerIds.remove(session)
+        }
 
 //
 
@@ -2931,24 +3028,20 @@ class GeckoManager(private val context: Context) {
             // Note: This prints to the MAIN App Process logcat, not the Isolated Web Content logcat!
             Log.d("OutSyncNative", "Attempting to attach message delegate to session...")
 
-            // CRITICAL SPEED FIX: If the extension is already loaded, attach INSTANTLY!
             if (coreExtension != null) {
                 session.webExtensionController.setMessageDelegate(
                     coreExtension!!,
                     messageDelegate,
                     "browser"
                 )
-                Log.d("OutSyncNative", "SUCCESS: Message delegate attached instantly!")
             } else {
-                // Fallback if it's still loading
                 coreExtensionFuture?.accept { ext ->
-                    if (ext != null) {
+                    if (ext != null && (ownerId == null || sessionDelegateOwnerIds[session] == ownerId)) {
                         session.webExtensionController.setMessageDelegate(
                             ext,
                             messageDelegate,
                             "browser"
                         )
-                        Log.d("OutSyncNative", "SUCCESS: Message delegate attached via future.")
                     }
                 }
             }
@@ -2957,22 +3050,19 @@ class GeckoManager(private val context: Context) {
         ensureDelegateAttached()
         runtime.webExtensionController.list().accept(
             { extensions ->
+                if (ownerId != null && sessionDelegateOwnerIds[session] != ownerId) return@accept
                 extensions?.forEach { ext ->
                     session.webExtensionController.setTabDelegate(
                         ext,
                         object : WebExtension.SessionTabDelegate {
-                            // Triggered when ublock intercepts a tracking link and redirects
-                            // to its "Strict Blocking" moz-extension:// warning page.
                             override fun onUpdateTab(
                                 extension: WebExtension,
                                 sess: GeckoSession,
                                 details: WebExtension.UpdateTabDetails
                             ): GeckoResult<AllowOrDeny> {
-                                // Returning ALLOW tells GeckoView to automatically load the requested URL
                                 return GeckoResult.fromValue(AllowOrDeny.ALLOW)
                             }
 
-                            // Optional: Triggered if an extension tries to close the current tab
                             override fun onCloseTab(
                                 source: WebExtension?,
                                 sess: GeckoSession
@@ -3707,8 +3797,9 @@ class GeckoManager(private val context: Context) {
             }
 
             override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
-                markSessionPausedOrStopped(session, keepTransitionGrace = true)
-                if (isBackgroundPlaybackEnabled && session.isOpen) {
+                val wasProtected = isSessionProtectedMedia(session)
+                markSessionPausedOrStopped(session, keepTransitionGrace = wasProtected)
+                if (isBackgroundPlaybackEnabled && session.isOpen && (session == activeMediaGeckoSession || isSessionProtectedMedia(session))) {
                     session.setActive(true)
                 }
                 if (activeGeckoMediaSession == mediaSession || activeGeckoMediaSession == null) {
