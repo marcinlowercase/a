@@ -273,6 +273,7 @@ open class MainActivity : ComponentActivity() {
             return activity != null &&
                 !activity.isFinishing &&
                 !activity.isDestroyed &&
+                activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) &&
                 (activity.isPipMode || activity.isInPictureInPictureMode || activity.isEnteringPip)
         }
 
@@ -4027,13 +4028,10 @@ fun BrowserScreen(
                     androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
                         if (mainActivity.isReclaimingPipTab || mainActivity.isClosingIsolatedPipWindow || mainActivity.isMergingIntoOtherInstance) return@LifecycleEventObserver
                         isAppInForeground = false
-                        val powerManager =
-                            context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
-                        val isScreenInteractive = powerManager?.isInteractive ?: true
                         val allowBackground = settingsState.value.isEnabledBackgroundPlayback
 
-                        if (!isScreenInteractive && !mainActivity.isPipMode && !mainActivity.isInPictureInPictureMode) {
-                            // screen turned off before entering pip, cancel pending pip state
+                        if (!mainActivity.isPipMode && !mainActivity.isInPictureInPictureMode && mainActivity.isEnteringPip) {
+                            // activity stopped without entering pip, cancel pending pip state
                             mainActivity.isEnteringPip = false
                             viewModel.geckoManager.setPipMode(false, currentActiveSession)
                         }
