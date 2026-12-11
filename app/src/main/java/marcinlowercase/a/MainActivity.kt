@@ -3080,9 +3080,6 @@ fun BrowserScreen(
             ) {
                 return@LaunchedEffect
             }
-            if (!uiState.value.isUrlBarVisible) {
-                viewModel.updateUI { it.copy(isUrlBarVisible = true) }
-            }
             if (activity.isInMultiWindowMode) {
                 if (isBubbleMode(activity)) {
                     // bubble mode
@@ -3815,10 +3812,13 @@ fun BrowserScreen(
                             insetsController.hide(WindowInsetsCompat.Type.systemBars())
                             insetsController.systemBarsBehavior =
                                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                            if (uiState.value.isBottomPanelVisible) viewModel.updateUI {
-                                it.copy(
-                                    isBottomPanelVisible = false
-                                )
+                            if (uiState.value.isUrlBarVisible || uiState.value.isBottomPanelVisible) {
+                                viewModel.updateUI {
+                                    it.copy(
+                                        isUrlBarVisible = false,
+                                        isBottomPanelVisible = false
+                                    )
+                                }
                             }
                         } else {
                             activity.requestedOrientation =
