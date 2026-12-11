@@ -578,12 +578,12 @@ fun BackSquare(
                 // 1. Animatable delay to smoothly ramp the speed up and down
                 val currentDelayMillis = remember { Animatable(100f) }
 
-                // 2. Smoothly ease between normal (100ms) and fast (10ms)
+                // smoothly ease frame delay between normal and loading states
                 LaunchedEffect(uiState.value.isLoading) {
-                    val targetDelay = if (uiState.value.isLoading) 4f else 100f
+                    val targetDelay = if (uiState.value.isLoading) 40f else 100f
                     currentDelayMillis.animateTo(
                         targetValue = targetDelay,
-                        animationSpec = tween(durationMillis = if (uiState.value.isLoading) 40 else 5000) // adjust duration if you want it faster/slower to ramp
+                        animationSpec = tween(durationMillis = if (uiState.value.isLoading) 40 else 5000)
                     )
                 }
 

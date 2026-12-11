@@ -129,6 +129,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -265,7 +266,12 @@ open class MainActivity : ComponentActivity() {
 
         fun findLiveInstance(clazz: Class<out MainActivity>): MainActivity? {
             return pruneDeadInstances().firstOrNull {
-                it.javaClass == clazz && !it.isFinishing && !it.isDestroyed
+                it.javaClass == clazz &&
+                    !it.isFinishing &&
+                    !it.isDestroyed &&
+                    !it.isReclaimingPipTab &&
+                    !it.isClosingIsolatedPipWindow &&
+                    !it.isMergingIntoOtherInstance
             }
         }
 
@@ -460,7 +466,7 @@ open class MainActivity : ComponentActivity() {
 
     private val mediaPlaybackListener: () -> Unit = {
         runOnUiThread {
-            if (isCurrentlyFullscreen || isInPictureInPictureMode) {
+            if (!isFinishing && !isDestroyed && (isCurrentlyFullscreen || isInPictureInPictureMode)) {
                 updatePipParams(isCurrentlyFullscreen)
             }
         }
@@ -811,16 +817,17 @@ open class MainActivity : ComponentActivity() {
 
         handleIntent(intent, isColdStart = true)
 
-
-        lifecycleScope.launch(Dispatchers.IO) {
-            cacheDir.listFiles()?.forEach {
-                if (it.name != "opened_files") it.delete()
-            }
-            val openedDir = File(cacheDir, "opened_files")
-            if (openedDir.exists()) {
-                val cutoff = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000
-                openedDir.listFiles()?.forEach { child ->
-                    if (child.lastModified() < cutoff) child.deleteRecursively()
+        if (!hasOtherLiveInstance(this)) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                cacheDir.listFiles()?.forEach {
+                    if (it.name != "opened_files") it.delete()
+                }
+                val openedDir = File(cacheDir, "opened_files")
+                if (openedDir.exists()) {
+                    val cutoff = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000
+                    openedDir.listFiles()?.forEach { child ->
+                        if (child.lastModified() < cutoff) child.deleteRecursively()
+                    }
                 }
             }
         }
@@ -1071,6 +1078,9 @@ open class MainActivity : ComponentActivity() {
                 oldInstance != this@MainActivity &&
                 !oldInstance.isFinishing &&
                 !oldInstance.isDestroyed &&
+                !oldInstance.isReclaimingPipTab &&
+                !oldInstance.isClosingIsolatedPipWindow &&
+                !oldInstance.isMergingIntoOtherInstance &&
                 !isActivityInPip(oldInstance) &&
                 !oldInstance.isPipIsolatedWindow()
             ) {
@@ -1317,6 +1327,7 @@ open class MainActivity : ComponentActivity() {
             pipTransitionGraceUntilMs = System.currentTimeMillis() + 450L
             // handle devices that invoke onStop before onPictureInPictureModeChanged when dismissing pip
             if (wasInPipMode && !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+                wasInPipMode = false
                 wasPipDismissed = true
                 isCurrentlyFullscreen = false
                 updatePipParams(false)
@@ -1334,13 +1345,18 @@ open class MainActivity : ComponentActivity() {
                 if (viewModel.isPipIsolatedMode.value) {
                     finishIsolatedPipWindow()
                 }
-            } else if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
-                viewModel.isPipIsolatedMode.value &&
-                !wasPipDismissed
-            ) {
-                mergeBackFromFullBrowserInstance()
+            } else {
+                wasInPipMode = false
+                viewModel.geckoManager.setPipMode(false, activeGeckoView?.session)
+                viewModel.geckoManager.setNotificationPlayPauseHidden(false, activeGeckoView?.session)
+                if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
+                    viewModel.isPipIsolatedMode.value &&
+                    !wasPipDismissed
+                ) {
+                    mergeBackFromFullBrowserInstance()
+                }
             }
-            if (isCurrentlyFullscreen) {
+            if (!wasPipDismissed && isCurrentlyFullscreen) {
                 requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 WindowCompat.getInsetsController(window, window.decorView).apply {
                     hide(WindowInsetsCompat.Type.systemBars())
@@ -1378,22 +1394,14 @@ open class MainActivity : ComponentActivity() {
 
         hideKeyboardAndClearFocus()
 
-        val powerManager = getSystemService(POWER_SERVICE) as? android.os.PowerManager
-        val isScreenOn = powerManager?.isInteractive ?: true
         val gm = (application as CustomApplication).geckoManager
         val viewModel: BrowserViewModel by viewModels()
-        if (!viewModel.isStandaloneMode.value && !viewModel.isPipIsolatedMode.value) {
+        val inOrEnteringPip = isInPictureInPictureMode || isPipMode || isEnteringPip
+        if (!viewModel.isStandaloneMode.value && !viewModel.isPipIsolatedMode.value && !inOrEnteringPip) {
             gm.flushOpenSessionStates()
         }
-        val allowBackground = viewModel.browserSettings.value.isEnabledBackgroundPlayback
 
-        if (isCurrentlyFullscreen && allowBackground && isScreenOn && !isFinishing && !isInPictureInPictureMode && !isPipMode && isSystemPipAllowed()) {
-            closeOtherPipBrowserInstances(this)
-            isEnteringPip = true
-            gm.setPipMode(true, activeGeckoView?.session)
-        }
-
-        if (isInPictureInPictureMode || isEnteringPip) {
+        if (inOrEnteringPip) {
             viewModel.activeTab?.let {
                 gm.getSession(it).setActive(true)
             }
@@ -1545,7 +1553,12 @@ fun BrowserScreen(
     val cutoutLeft = cutoutPaddingValues.calculateLeftPadding(LocalLayoutDirection.current)
     val cutoutRight = cutoutPaddingValues.calculateRightPadding(LocalLayoutDirection.current)
 
-    val paddingAnimationSpec = if (isPipMode) {
+    val paddingAnimationSpec = if (
+        isPipMode ||
+        mainActivity.isEnteringPip ||
+        mainActivity.isCurrentlyFullscreen ||
+        uiState.value.isOnFullscreenVideo
+    ) {
         snap()
     } else {
         spring(visibilityThreshold = Dp.VisibilityThreshold)
@@ -1942,7 +1955,18 @@ fun BrowserScreen(
 
         // debounce rapid scroll and load events before capturing surface pixels
         delay(120.milliseconds)
+        if (mainActivity.isMergingIntoOtherInstance ||
+            mainActivity.isReclaimingPipTab ||
+            mainActivity.isClosingIsolatedPipWindow ||
+            mainActivity.isFinishing ||
+            mainActivity.isDestroyed
+        ) {
+            return@LaunchedEffect
+        }
         val gv = geckoViewRef.value ?: return@LaunchedEffect
+        if (!gv.isAttachedToWindow || gv.session == null) {
+            return@LaunchedEffect
+        }
         gv.capturePixels().accept(
             { bitmap ->
                 if (bitmap != null) {
@@ -2787,132 +2811,147 @@ fun BrowserScreen(
         val saveFileToDevice = stringResource(R.string.desc_permission_save_file_to_device)
         val cameraPermissionString = stringResource(R.string.desc_permission_camera)
         val leavePermissionString = stringResource(R.string.desc_permission_leave)
-        DisposableEffect(viewModel.activeProfileId.value) {
-            viewModel.geckoManager.onDomainCameraPermissionRequested = { domain, onDecision ->
-                val activeDomain = viewModel.activeTab?.currentURL?.toDomain()
+        val domainCameraCallback: (String, (Boolean) -> Unit) -> Unit = { domain, onDecision ->
+            val activeDomain = viewModel.activeTab?.currentURL?.toDomain()
 
-                if (domain == activeDomain) {
-                    val cameraRequest = CustomPermissionRequest(
-                        origin = if (domain.startsWith("http") || domain.startsWith("local://")) domain else "https://$domain",
-                        title = cameraPermissionString,
-                        rationale = "$domain wants to use your device's camera.",
-                        iconResAllow = R.drawable.ic_camera_on,
-                        iconResDeny = R.drawable.ic_camera_off,
-                        permissionsToRequest = listOf(Manifest.permission.CAMERA),
-                        onResult = { permissionsMap, pendingRequest ->
-                            val isGranted = permissionsMap[Manifest.permission.CAMERA] == true
-                            viewModel.savePermissionDecision(
-                                domain,
-                                mapOf(Manifest.permission.CAMERA to isGranted)
-                            )
-                            onDecision(isGranted)
-                            pendingRequest.value = null
-                        },
-                        isSystemRequest = false
-                    )
-                    viewModel.pendingPermissionRequest.value = cameraRequest
-                } else {
-                    onDecision(false)
-                }
-            }
-
-            viewModel.geckoManager.onDomainDrivePermissionRequested = { domain, onDecision ->
-                val activeDomain = viewModel.activeTab?.currentURL?.toDomain()
-
-                if (domain == activeDomain) {
-                    val targetOrigin =
-                        if (domain.startsWith("http") || domain.startsWith("local://")) domain else "https://$domain"
-                    val driveRequest = CustomPermissionRequest(
-                        origin = targetOrigin,
-                        title = googleDriveAppFolderString,
-                        rationale = "Allow $domain to save and read files in your Google Drive.",
-                        iconResAllow = R.drawable.ic_drive_access_allow,
-                        iconResDeny = R.drawable.ic_drive_access_deny,
-                        permissionsToRequest = listOf(google_drive_access_permission),
-                        onResult = { permissionsMap, pendingRequest ->
-                            val isGranted = permissionsMap[google_drive_access_permission] == true
-                            viewModel.savePermissionDecision(
-                                domain,
-                                mapOf(google_drive_access_permission to isGranted)
-                            )
-                            onDecision(isGranted)
-                            pendingRequest.value = null
-                        },
-                        isSystemRequest = false
-                    )
-                    viewModel.pendingPermissionRequest.value = driveRequest
-                } else {
-                    onDecision(false)
-                }
-            }
-            viewModel.geckoManager.onDomainFileStoragePermissionRequested = { domain, onDecision ->
-                val activeDomain = viewModel.activeTab?.currentURL?.toDomain()
-
-                if (domain == activeDomain) {
-                    val targetOrigin =
-                        if (domain.startsWith("http") || domain.startsWith("local://")) domain else "https://$domain"
-                    val fileRequest = CustomPermissionRequest(
-                        origin = targetOrigin,
-                        title = saveFileToDevice,
-                        rationale = "Allow $domain to save files directly to your device storage.",
-                        iconResAllow = R.drawable.ic_write_file,
-                        iconResDeny = R.drawable.ic_write_file_deny,
-                        permissionsToRequest = listOf(marcinlowercase.a.core.constant.local_file_storage_permission),
-                        onResult = { permissionsMap, pendingRequest ->
-                            val isGranted =
-                                permissionsMap[marcinlowercase.a.core.constant.local_file_storage_permission] == true
-                            viewModel.savePermissionDecision(
-                                domain,
-                                mapOf(marcinlowercase.a.core.constant.local_file_storage_permission to isGranted)
-                            )
-                            onDecision(isGranted)
-                            pendingRequest.value = null
-                        },
-                        isSystemRequest = false
-                    )
-                    viewModel.pendingPermissionRequest.value = fileRequest
-                } else {
-                    onDecision(false)
-                }
-            }
-
-            viewModel.geckoManager.onDomainLeavePermissionRequested =
-                { domain, targetUrl, onDecision ->
-                    val activeDomain = viewModel.activeTab?.currentURL?.toDomain()
-
-                    if (domain == activeDomain) {
-                        val targetOrigin =
-                            if (domain.startsWith("http") || domain.startsWith("local://")) domain else "https://$domain"
-                        val leaveRequest = CustomPermissionRequest(
-                            origin = targetOrigin,
-                            title = leavePermissionString,
-                            rationale = "Allow $domain to open $targetUrl in a new tab.",
-                            iconResAllow = R.drawable.ic_open_in_new,
-                            iconResDeny = R.drawable.ic_open_in_new_off,
-                            permissionsToRequest = listOf(leave_site_permission),
-                            onResult = { permissionsMap, pendingRequest ->
-                                val isGranted = permissionsMap[leave_site_permission] == true
-                                viewModel.savePermissionDecision(
-                                    domain,
-                                    mapOf(leave_site_permission to isGranted)
-                                )
-                                onDecision(isGranted)
-                                pendingRequest.value = null
-                            },
-                            isSystemRequest = false
+            if (domain == activeDomain) {
+                val cameraRequest = CustomPermissionRequest(
+                    origin = if (domain.startsWith("http") || domain.startsWith("local://")) domain else "https://$domain",
+                    title = cameraPermissionString,
+                    rationale = "$domain wants to use your device's camera.",
+                    iconResAllow = R.drawable.ic_camera_on,
+                    iconResDeny = R.drawable.ic_camera_off,
+                    permissionsToRequest = listOf(Manifest.permission.CAMERA),
+                    onResult = { permissionsMap, pendingRequest ->
+                        val isGranted = permissionsMap[Manifest.permission.CAMERA] == true
+                        viewModel.savePermissionDecision(
+                            domain,
+                            mapOf(Manifest.permission.CAMERA to isGranted)
                         )
-                        viewModel.pendingPermissionRequest.value = leaveRequest
-                    } else {
-                        onDecision(false)
-                    }
+                        onDecision(isGranted)
+                        pendingRequest.value = null
+                    },
+                    isSystemRequest = false
+                )
+                viewModel.pendingPermissionRequest.value = cameraRequest
+            } else {
+                onDecision(false)
+            }
+        }
+        val domainDriveCallback: (String, (Boolean) -> Unit) -> Unit = { domain, onDecision ->
+            val activeDomain = viewModel.activeTab?.currentURL?.toDomain()
+
+            if (domain == activeDomain) {
+                val targetOrigin =
+                    if (domain.startsWith("http") || domain.startsWith("local://")) domain else "https://$domain"
+                val driveRequest = CustomPermissionRequest(
+                    origin = targetOrigin,
+                    title = googleDriveAppFolderString,
+                    rationale = "Allow $domain to save and read files in your Google Drive.",
+                    iconResAllow = R.drawable.ic_drive_access_allow,
+                    iconResDeny = R.drawable.ic_drive_access_deny,
+                    permissionsToRequest = listOf(google_drive_access_permission),
+                    onResult = { permissionsMap, pendingRequest ->
+                        val isGranted = permissionsMap[google_drive_access_permission] == true
+                        viewModel.savePermissionDecision(
+                            domain,
+                            mapOf(google_drive_access_permission to isGranted)
+                        )
+                        onDecision(isGranted)
+                        pendingRequest.value = null
+                    },
+                    isSystemRequest = false
+                )
+                viewModel.pendingPermissionRequest.value = driveRequest
+            } else {
+                onDecision(false)
+            }
+        }
+        val domainFileCallback: (String, (Boolean) -> Unit) -> Unit = { domain, onDecision ->
+            val activeDomain = viewModel.activeTab?.currentURL?.toDomain()
+
+            if (domain == activeDomain) {
+                val targetOrigin =
+                    if (domain.startsWith("http") || domain.startsWith("local://")) domain else "https://$domain"
+                val fileRequest = CustomPermissionRequest(
+                    origin = targetOrigin,
+                    title = saveFileToDevice,
+                    rationale = "Allow $domain to save files directly to your device storage.",
+                    iconResAllow = R.drawable.ic_write_file,
+                    iconResDeny = R.drawable.ic_write_file_deny,
+                    permissionsToRequest = listOf(marcinlowercase.a.core.constant.local_file_storage_permission),
+                    onResult = { permissionsMap, pendingRequest ->
+                        val isGranted =
+                            permissionsMap[marcinlowercase.a.core.constant.local_file_storage_permission] == true
+                        viewModel.savePermissionDecision(
+                            domain,
+                            mapOf(marcinlowercase.a.core.constant.local_file_storage_permission to isGranted)
+                        )
+                        onDecision(isGranted)
+                        pendingRequest.value = null
+                    },
+                    isSystemRequest = false
+                )
+                viewModel.pendingPermissionRequest.value = fileRequest
+            } else {
+                onDecision(false)
+            }
+        }
+        val domainLeaveCallback: (String, String, (Boolean) -> Unit) -> Unit =
+            { domain, targetUrl, onDecision ->
+                val activeDomain = viewModel.activeTab?.currentURL?.toDomain()
+
+                if (domain == activeDomain) {
+                    val targetOrigin =
+                        if (domain.startsWith("http") || domain.startsWith("local://")) domain else "https://$domain"
+                    val leaveRequest = CustomPermissionRequest(
+                        origin = targetOrigin,
+                        title = leavePermissionString,
+                        rationale = "Allow $domain to open $targetUrl in a new tab.",
+                        iconResAllow = R.drawable.ic_open_in_new,
+                        iconResDeny = R.drawable.ic_open_in_new_off,
+                        permissionsToRequest = listOf(leave_site_permission),
+                        onResult = { permissionsMap, pendingRequest ->
+                            val isGranted = permissionsMap[leave_site_permission] == true
+                            viewModel.savePermissionDecision(
+                                domain,
+                                mapOf(leave_site_permission to isGranted)
+                            )
+                            onDecision(isGranted)
+                            pendingRequest.value = null
+                        },
+                        isSystemRequest = false
+                    )
+                    viewModel.pendingPermissionRequest.value = leaveRequest
+                } else {
+                    onDecision(false)
                 }
+            }
+        val registerDomainPermissionCallbacks = {
+            if (!mainActivity.isMergingIntoOtherInstance && !mainActivity.isFinishing && !mainActivity.isDestroyed) {
+                viewModel.geckoManager.onDomainCameraPermissionRequested = domainCameraCallback
+                viewModel.geckoManager.onDomainDrivePermissionRequested = domainDriveCallback
+                viewModel.geckoManager.onDomainFileStoragePermissionRequested = domainFileCallback
+                viewModel.geckoManager.onDomainLeavePermissionRequested = domainLeaveCallback
+            }
+        }
+        DisposableEffect(viewModel.activeProfileId.value) {
+            registerDomainPermissionCallbacks()
 
             onDispose {
-                viewModel.geckoManager.cancelPendingLeaveRequest()
-                viewModel.geckoManager.onDomainCameraPermissionRequested = null
-                viewModel.geckoManager.onDomainDrivePermissionRequested = null
-                viewModel.geckoManager.onDomainFileStoragePermissionRequested = null
-                viewModel.geckoManager.onDomainLeavePermissionRequested = null
+                if (viewModel.geckoManager.onDomainLeavePermissionRequested === domainLeaveCallback) {
+                    viewModel.geckoManager.cancelPendingLeaveRequest()
+                    viewModel.geckoManager.onDomainLeavePermissionRequested = null
+                }
+                if (viewModel.geckoManager.onDomainCameraPermissionRequested === domainCameraCallback) {
+                    viewModel.geckoManager.onDomainCameraPermissionRequested = null
+                }
+                if (viewModel.geckoManager.onDomainDrivePermissionRequested === domainDriveCallback) {
+                    viewModel.geckoManager.onDomainDrivePermissionRequested = null
+                }
+                if (viewModel.geckoManager.onDomainFileStoragePermissionRequested === domainFileCallback) {
+                    viewModel.geckoManager.onDomainFileStoragePermissionRequested = null
+                }
             }
         }
 
@@ -2992,11 +3031,6 @@ fun BrowserScreen(
                     hadEnteredPip = false
                     val pipSession = geckoViewRef.value?.session
                     viewModel.geckoManager.setPipMode(false, pipSession)
-                    if (mainActivity.isCurrentlyFullscreen) {
-                        delay(150.milliseconds)
-                        viewModel.geckoManager.setPipMode(false, pipSession)
-                        geckoViewRef.value?.requestLayout()
-                    }
                 }
             }
         }
@@ -3920,6 +3954,8 @@ fun BrowserScreen(
         val currentActiveSession by rememberUpdatedState(activeSession)
 
         DisposableEffect(lifecycleOwner) {
+            var resumeWakeJob: Job? = null
+            var wasStopped = false
             val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
                 when (event) {
                     androidx.lifecycle.Lifecycle.Event.ON_START -> {
@@ -3928,6 +3964,9 @@ fun BrowserScreen(
 
                     androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
                         isAppInForeground = true
+                        val returnedFromStop = wasStopped
+                        wasStopped = false
+                        registerDomainPermissionCallbacks()
 
                         val returningFromDismissedPip = mainActivity.wasPipDismissed
                         if (returningFromDismissedPip) {
@@ -3985,8 +4024,18 @@ fun BrowserScreen(
 
                         isBrowserVisible = true
 
-                        coroutineScope.launch {
+                        resumeWakeJob?.cancel()
+                        resumeWakeJob = coroutineScope.launch {
                             delay(250.milliseconds)
+                            if (!isAppInForeground ||
+                                mainActivity.isInPictureInPictureMode ||
+                                mainActivity.isPipMode ||
+                                mainActivity.isFinishing ||
+                                mainActivity.isDestroyed ||
+                                mainActivity.isMergingIntoOtherInstance
+                            ) {
+                                return@launch
+                            }
 
                             val currentTab = viewModel.activeTab
                             val latePoolSession = currentTab?.let { viewModel.geckoManager.peekSession(it.id) }
@@ -4012,42 +4061,30 @@ fun BrowserScreen(
                                     liveSession.exitFullScreen()
                                 }
                             }
-                            safeGeckoView?.reattachKeyboard()
+                            if (safeGeckoView != null && !safeGeckoView.allowInputConnection) {
+                                safeGeckoView.reattachKeyboard()
+                            }
 
-                            currentGeckoView?.let { gv ->
-                                val now = android.os.SystemClock.uptimeMillis()
-                                val downEvent =
-                                    MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 0f, 0f, 0)
-                                        .apply {
-                                            // 3. Mark this tap as synthetic so our touch listener can ignore it
-                                            source = InputDevice.SOURCE_UNKNOWN
-                                        }
-                                val cancelEvent = MotionEvent.obtain(
-                                    now,
-                                    now + 10,
-                                    MotionEvent.ACTION_CANCEL,
-                                    0f,
-                                    0f,
-                                    0
-                                ).apply {
-                                    source = InputDevice.SOURCE_UNKNOWN
-                                }
-
-                                gv.dispatchTouchEvent(downEvent)
-                                gv.dispatchTouchEvent(cancelEvent)
-
-                                downEvent.recycle()
-                                cancelEvent.recycle()
-
-                                gv.requestLayout()
-                                gv.invalidate()
+                            if (returnedFromStop) {
+                                safeGeckoView?.wakeCompositor(preserveExternalFocus = true)
+                                    ?: currentGeckoView?.let { gv ->
+                                        gv.requestLayout()
+                                        gv.invalidate()
+                                    }
                             }
                             sampleTrigger++
                         }
                     }
 
-//                    androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> {
+                    androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> {
+                        resumeWakeJob?.cancel()
+                        resumeWakeJob = null
+                    }
+
                     androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+                        resumeWakeJob?.cancel()
+                        resumeWakeJob = null
+                        wasStopped = true
                         if (mainActivity.isReclaimingPipTab || mainActivity.isClosingIsolatedPipWindow || mainActivity.isMergingIntoOtherInstance) return@LifecycleEventObserver
                         isAppInForeground = false
                         val allowBackground = settingsState.value.isEnabledBackgroundPlayback
@@ -4139,10 +4176,10 @@ fun BrowserScreen(
             isBrowserVisible = true
 
             onDispose {
+                resumeWakeJob?.cancel()
+                resumeWakeJob = null
                 lifecycleOwner.lifecycle.removeObserver(observer)
-                // We do NOT call setActive(false) here. If Compose is just
-                // temporarily disposing this part of the tree, we don't want to kill the engine.
-                // ON_PAUSE will handle actual backgrounding.
+                // do not deactivate session on transient dispose, lifecycle stop handles backgrounding
             }
         }
 
@@ -4669,7 +4706,7 @@ fun BrowserScreen(
                                                             // Create the View ONCE.
                                                             // We never need to recreate this View during tab switching.
                                                             SafeGeckoView(context).apply {
-//                                                            setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW)
+                                                                setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW)
                                                                 setBackgroundColor(android.graphics.Color.TRANSPARENT)
                                                                 coverUntilFirstPaint(android.graphics.Color.TRANSPARENT)
                                                                 layoutParams =

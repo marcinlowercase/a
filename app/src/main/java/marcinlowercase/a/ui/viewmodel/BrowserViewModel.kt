@@ -1751,15 +1751,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     activeProfileId.value,
                     tabs.toList(),
                     _activeTabIndex.value,
-                    commit = true
+                    commit = false
                 )
             }
-            tabManager.saveRecentlyClosedTabsSync(
+            tabManager.saveRecentlyClosedTabsAsync(
                 activeProfileId.value,
                 recentlyClosedTabs.toList()
             )
         }
-        geckoManager.flushStateCacheToDisk()
+        geckoManager.flushStateCacheOffMainThread()
     }
 
     fun detachOtherTabsForNewInstance(
@@ -1797,9 +1797,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (newInstanceTabs.size > 1) {
             val nextActiveIndex = if (videoIndex < newInstanceTabs.lastIndex) videoIndex + 1 else videoIndex - 1
             newInstanceTabs[nextActiveIndex] = newInstanceTabs[nextActiveIndex].copy(state = TabState.ACTIVE)
-            tabManager.saveTabs(profileId, newInstanceTabs, nextActiveIndex, commit = true)
+            tabManager.saveTabs(profileId, newInstanceTabs, nextActiveIndex, commit = false)
         } else if (hasIncomingIntentUrl) {
-            tabManager.saveTabs(profileId, newInstanceTabs, 0, commit = true)
+            tabManager.saveTabs(profileId, newInstanceTabs, 0, commit = false)
         } else {
             val defaultUrl = _browserSettings.value.defaultUrl.ifBlank { "about:blank" }
             val fallbackTab = Tab(
@@ -1809,10 +1809,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 state = TabState.ACTIVE
             )
             newInstanceTabs.add(fallbackTab)
-            tabManager.saveTabs(profileId, newInstanceTabs, 1, commit = true)
+            tabManager.saveTabs(profileId, newInstanceTabs, 1, commit = false)
         }
 
-        tabManager.saveRecentlyClosedTabsSync(profileId, recentlyClosedTabs.toList())
+        tabManager.saveRecentlyClosedTabsAsync(profileId, recentlyClosedTabs.toList())
         recentlyClosedTabs.clear()
 
         isPipIsolatedMode.value = true
@@ -1877,9 +1877,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         val tabsSnapshot = tabs.toList()
         val closedSnapshot = recentlyClosedTabs.toList()
-        tabManager.saveTabs(profileId, tabsSnapshot, _activeTabIndex.value, commit = true)
-        tabManager.saveRecentlyClosedTabsSync(profileId, closedSnapshot)
-        geckoManager.flushStateCacheToDisk()
+        tabManager.saveTabs(profileId, tabsSnapshot, _activeTabIndex.value, commit = false)
+        tabManager.saveRecentlyClosedTabsAsync(profileId, closedSnapshot)
 
         return marcinlowercase.a.MainActivity.ReleasedBrowserState(
             profileId = profileId,
@@ -1930,8 +1929,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         enforceLiveSessionLimit()
         updateUI { it.copy(inspectingTabId = videoTab.id) }
         syncActiveTabLoadingState()
-        tabManager.saveTabs(targetProfileId, tabs.toList(), videoIndex, commit = true)
-        tabManager.saveRecentlyClosedTabsSync(targetProfileId, recentlyClosedTabs.toList())
+        tabManager.saveTabs(targetProfileId, tabs.toList(), videoIndex, commit = false)
+        tabManager.saveRecentlyClosedTabsAsync(targetProfileId, recentlyClosedTabs.toList())
     }
 
     fun promoteFromIsolatedToFullBrowser() {

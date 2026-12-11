@@ -185,11 +185,10 @@ class GeckoManager(private val context: Context) {
                 """
                 prefs:
                   dom.webgpu.enabled: true
-                  gfx.webgpu.force-enabled: true
-                  gfx.webgpu.ignore-blocklist: true
-                  gfx.webrender.all: true
-                  layers.acceleration.force-enabled: true
                   dom.webgpu.workers.enabled: true
+                  layers.gpu-process.enabled: false
+                  layers.gpu-process.force-enabled: false
+                  widget.android.use-surfacecontrol: false
                   media.block-autoplay-until-in-foreground: false
                   media.autoplay.blocking_policy: 0
                   dom.suspend_inactive.enabled: false
@@ -526,6 +525,13 @@ class GeckoManager(private val context: Context) {
                 } catch (_: Exception) {
                 }
             }
+        }
+    }
+
+    fun flushStateCacheOffMainThread() {
+        val dirtyIds = dirtyStateTabIds.toList()
+        dirtyIds.forEach { tabId ->
+            saveTabStateOffMainThread(tabId)
         }
     }
 
