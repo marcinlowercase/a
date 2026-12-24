@@ -54,6 +54,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -258,6 +260,9 @@ fun BackSquare(
                     .pointerInput(activeSession, uiState.value.isCursorMode) {
                         if (!uiState.value.isCursorMode) awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
+                            if (down.type == PointerType.Mouse && !currentEvent.buttons.isPrimaryPressed) {
+                                return@awaitEachGesture
+                            }
                             activePrimaryPointerId = down.id
                             isCursorMouseDown = false
                             hasUsedSecondaryMouse = false
@@ -529,6 +534,9 @@ fun BackSquare(
                         // cursor mode
                         else awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
+                            if (down.type == PointerType.Mouse && !currentEvent.buttons.isPrimaryPressed) {
+                                return@awaitEachGesture
+                            }
                             coroutineScope.launch {
                                 squareAlpha.animateTo(1f)
                             }

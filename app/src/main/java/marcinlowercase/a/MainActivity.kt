@@ -978,13 +978,17 @@ open class MainActivity : ComponentActivity() {
             }
         }
 
+        val isShiftHeld = (ev.metaState and KeyEvent.META_SHIFT_ON) != 0
+        val isRightMouseHeld = viewModel.keyboardShortcutManager.isRightMouseButtonDown(ev)
         if (ev.actionMasked == MotionEvent.ACTION_SCROLL &&
-            (ev.metaState and KeyEvent.META_SHIFT_ON) != 0 &&
+            (isShiftHeld || isRightMouseHeld) &&
             ev.getAxisValue(MotionEvent.AXIS_HSCROLL) == 0f
         ) {
             val vScroll = ev.getAxisValue(MotionEvent.AXIS_VSCROLL)
             if (vScroll != 0f) {
-                viewModel.keyboardShortcutManager.cancelShiftTap()
+                if (isShiftHeld) {
+                    viewModel.keyboardShortcutManager.cancelShiftTap()
+                }
                 val converted = convertVerticalScrollToHorizontal(ev, -vScroll)
                 return try {
                     super.dispatchGenericMotionEvent(converted)
@@ -1013,6 +1017,7 @@ open class MainActivity : ComponentActivity() {
         val cleanMeta = ev.metaState and (
             KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON or KeyEvent.META_SHIFT_RIGHT_ON
         ).inv()
+        val cleanButtonState = ev.buttonState and MotionEvent.BUTTON_SECONDARY.inv()
         return MotionEvent.obtain(
             ev.downTime,
             ev.eventTime,
@@ -1021,7 +1026,7 @@ open class MainActivity : ComponentActivity() {
             properties,
             coords,
             cleanMeta,
-            ev.buttonState,
+            cleanButtonState,
             ev.xPrecision,
             ev.yPrecision,
             ev.deviceId,

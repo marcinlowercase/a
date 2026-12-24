@@ -53,8 +53,14 @@ class KeyboardShortcutManager(private val context: Context) {
     }
 
     private var isLeftMouseDown = false
+    private var isRightMouseDown = false
+    private var isSwallowingRightMouseGesture = false
     private var isRightChordPressed = false
     private var cancelActiveLeftPointer = false
+
+    fun isRightMouseButtonDown(ev: MotionEvent): Boolean {
+        return isRightMouseDown || (ev.buttonState and MotionEvent.BUTTON_SECONDARY) != 0
+    }
 
     fun cancelShiftTap() {
         shiftDownPendingTap = false
@@ -83,6 +89,8 @@ class KeyboardShortcutManager(private val context: Context) {
                 (ev.pointerCount > 0 && ev.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE)
         if (!isMouse) {
             isLeftMouseDown = false
+            isRightMouseDown = false
+            isSwallowingRightMouseGesture = false
             isRightChordPressed = false
             cancelActiveLeftPointer = false
             viewModel.lastMousePosition.value = null
@@ -92,16 +100,34 @@ class KeyboardShortcutManager(private val context: Context) {
             viewModel.lastMousePosition.value = Offset(ev.x, ev.y)
         }
 
+        val nonPrimaryMask = MotionEvent.BUTTON_SECONDARY or
+                MotionEvent.BUTTON_TERTIARY or
+                MotionEvent.BUTTON_BACK or
+                MotionEvent.BUTTON_FORWARD
+        val isAnyPanelOpen = viewModel.uiState.value.isBottomPanelVisible ||
+                viewModel.uiState.value.isOtherPanelVisible
+
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                isLeftMouseDown = ev.buttonState == MotionEvent.BUTTON_PRIMARY
+                val isPrimaryDown = ev.buttonState == MotionEvent.BUTTON_PRIMARY
+                val isNonPrimaryOnly = (ev.buttonState and nonPrimaryMask) != 0 &&
+                        (ev.buttonState and MotionEvent.BUTTON_PRIMARY) == 0
+                isLeftMouseDown = isPrimaryDown
+                isRightMouseDown = (ev.buttonState and MotionEvent.BUTTON_SECONDARY) != 0
                 isRightChordPressed = false
                 cancelActiveLeftPointer = false
+                if (isNonPrimaryOnly && isAnyPanelOpen) {
+                    // keep right mouse as a modifier instead of triggering panel buttons
+                    isSwallowingRightMouseGesture = true
+                    return MouseTouchResult.CONSUME
+                }
+                isSwallowingRightMouseGesture = false
                 return MouseTouchResult.PASS_THROUGH
             }
 
             MotionEvent.ACTION_MOVE -> {
-                if (cancelActiveLeftPointer) {
+                isRightMouseDown = (ev.buttonState and MotionEvent.BUTTON_SECONDARY) != 0
+                if (cancelActiveLeftPointer || isSwallowingRightMouseGesture) {
                     return MouseTouchResult.CONSUME
                 }
                 if (isLeftMouseDown && canShowBottomPanelWithMouse(viewModel)) {
@@ -122,9 +148,11 @@ class KeyboardShortcutManager(private val context: Context) {
             MotionEvent.ACTION_UP,
             MotionEvent.ACTION_CANCEL -> {
                 isLeftMouseDown = false
+                isRightMouseDown = false
                 isRightChordPressed = false
-                if (cancelActiveLeftPointer) {
+                if (cancelActiveLeftPointer || isSwallowingRightMouseGesture) {
                     cancelActiveLeftPointer = false
+                    isSwallowingRightMouseGesture = false
                     return MouseTouchResult.CONSUME
                 }
                 return MouseTouchResult.PASS_THROUGH
@@ -146,7 +174,28 @@ class KeyboardShortcutManager(private val context: Context) {
         ) {
             viewModel.lastMousePosition.value = Offset(ev.x, ev.y)
         }
-        if (!isMouse || !isLeftMouseDown || cancelActiveLeftPointer || !canShowBottomPanelWithMouse(viewModel)) {
+        if (!isMouse) {
+            return MouseTouchResult.PASS_THROUGH
+        }
+
+        if (ev.actionMasked == MotionEvent.ACTION_BUTTON_PRESS &&
+            ev.actionButton == MotionEvent.BUTTON_SECONDARY
+        ) {
+            isRightMouseDown = true
+        } else if (ev.actionMasked == MotionEvent.ACTION_BUTTON_RELEASE &&
+            ev.actionButton == MotionEvent.BUTTON_SECONDARY
+        ) {
+            isRightMouseDown = false
+        }
+
+        if (isSwallowingRightMouseGesture &&
+            (ev.actionMasked == MotionEvent.ACTION_BUTTON_PRESS ||
+                ev.actionMasked == MotionEvent.ACTION_BUTTON_RELEASE)
+        ) {
+            return MouseTouchResult.CONSUME
+        }
+
+        if (!isLeftMouseDown || cancelActiveLeftPointer || !canShowBottomPanelWithMouse(viewModel)) {
             return MouseTouchResult.PASS_THROUGH
         }
 
