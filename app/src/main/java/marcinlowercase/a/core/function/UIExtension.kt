@@ -53,10 +53,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.MutatePriority
 import androidx.compose.ui.composed
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalViewConfiguration
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 @Composable
 fun Modifier.buttonSettingsForLayer(
     layer: Int,
@@ -532,30 +543,154 @@ fun Modifier.mouseHorizontalPagerScroll(
     if (!enabled) return@composed this
     val scope = rememberCoroutineScope()
     var lastScrollTimeMs by remember { mutableLongStateOf(0L) }
+    val flingVelocityPx = with(LocalDensity.current) { 400.dp.toPx() }
+    val touchSlop = LocalViewConfiguration.current.touchSlop
 
     this.pointerInput(pagerState) {
         awaitPointerEventScope {
-            while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Initial)
-                if (event.type == PointerEventType.Scroll) {
-                    val change = event.changes.firstOrNull() ?: continue
-                    val dx = change.scrollDelta.x
-                    if (dx != 0f) {
-                        change.consume()
-                        val now = System.currentTimeMillis()
-                        if (now - lastScrollTimeMs >= 120L) {
-                            lastScrollTimeMs = now
-                            val direction = if (dx > 0f) 1 else -1
-                            val target = (pagerState.targetPage + direction)
-                                .coerceIn(0, (pagerState.pageCount - 1).coerceAtLeast(0))
-                            if (target != pagerState.targetPage) {
-                                scope.launch {
-                                    pagerState.animateScrollToPage(target)
+            val velocityTracker = VelocityTracker()
+            var activePointerId: PointerId? = null
+            var startPosition = Offset.Zero
+            var isDragging = false
+            var isRejectedAsVertical = false
+            var dragChannel: Channel<Float>? = null
+            var dragJob: Job? = null
+
+            fun stopDrag(cancel: Boolean) {
+                val channel = dragChannel
+                val activeJob = dragJob
+                dragChannel = null
+                dragJob = null
+                channel?.close()
+                if (isDragging && !cancel && pagerState.pageCount > 0) {
+                    val velocityX = velocityTracker.calculateVelocity().x
+                    scope.launch {
+                        // let final drag deltas finish before snapping to target page
+                        activeJob?.join()
+                        val targetPage = when {
+                            velocityX <= -flingVelocityPx -> {
+                                if (pagerState.currentPageOffsetFraction > 0f) pagerState.currentPage + 1
+                                else pagerState.currentPage
+                            }
+                            velocityX >= flingVelocityPx -> {
+                                if (pagerState.currentPageOffsetFraction < 0f) pagerState.currentPage - 1
+                                else pagerState.currentPage
+                            }
+                            else -> pagerState.currentPage
+                        }.coerceIn(0, (pagerState.pageCount - 1).coerceAtLeast(0))
+                        pagerState.animateScrollToPage(targetPage)
+                    }
+                }
+                velocityTracker.resetTracking()
+                activePointerId = null
+                isDragging = false
+                isRejectedAsVertical = false
+            }
+
+            try {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    when (event.type) {
+                        PointerEventType.Scroll -> {
+                            val change = event.changes.firstOrNull() ?: continue
+                            val dx = change.scrollDelta.x
+                            if (dx != 0f) {
+                                change.consume()
+                                val now = System.currentTimeMillis()
+                                if (now - lastScrollTimeMs >= 120L) {
+                                    lastScrollTimeMs = now
+                                    val direction = if (dx > 0f) 1 else -1
+                                    val target = (pagerState.targetPage + direction)
+                                        .coerceIn(0, (pagerState.pageCount - 1).coerceAtLeast(0))
+                                    if (target != pagerState.targetPage) {
+                                        scope.launch {
+                                            pagerState.animateScrollToPage(target)
+                                        }
+                                    }
                                 }
+                            }
+                        }
+
+                        PointerEventType.Press -> {
+                            val change = event.changes.firstOrNull() ?: continue
+                            if (activePointerId == null &&
+                                change.type == PointerType.Mouse &&
+                                event.buttons.isPrimaryPressed &&
+                                !event.buttons.isSecondaryPressed &&
+                                !change.isConsumed
+                            ) {
+                                activePointerId = change.id
+                                startPosition = change.position
+                                isDragging = false
+                                isRejectedAsVertical = false
+                                velocityTracker.resetTracking()
+                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            }
+                        }
+
+                        PointerEventType.Move -> {
+                            val pointerId = activePointerId ?: continue
+                            val change = event.changes.firstOrNull { it.id == pointerId } ?: continue
+                            if (event.buttons.isSecondaryPressed) {
+                                stopDrag(cancel = true)
+                                continue
+                            }
+                            if (!change.pressed || !event.buttons.isPrimaryPressed) {
+                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                if (isDragging) change.consume()
+                                stopDrag(cancel = false)
+                                continue
+                            }
+                            if (isRejectedAsVertical) continue
+
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            if (!isDragging) {
+                                val totalDx = change.position.x - startPosition.x
+                                val totalDy = change.position.y - startPosition.y
+                                if (kotlin.math.abs(totalDy) > touchSlop &&
+                                    kotlin.math.abs(totalDy) >= kotlin.math.abs(totalDx)
+                                ) {
+                                    isRejectedAsVertical = true
+                                } else if (kotlin.math.abs(totalDx) > touchSlop &&
+                                    kotlin.math.abs(totalDx) > kotlin.math.abs(totalDy)
+                                ) {
+                                    isDragging = true
+                                    change.consume()
+                                    val channel = Channel<Float>(Channel.UNLIMITED)
+                                    dragChannel = channel
+                                    channel.trySend(-totalDx)
+                                    dragJob = scope.launch {
+                                        pagerState.scroll(MutatePriority.UserInput) {
+                                            for (delta in channel) {
+                                                scrollBy(delta)
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                val dx = change.position.x - change.previousPosition.x
+                                change.consume()
+                                if (dx != 0f) {
+                                    dragChannel?.trySend(-dx)
+                                }
+                            }
+                        }
+
+                        PointerEventType.Release -> {
+                            val pointerId = activePointerId ?: continue
+                            val change = event.changes.firstOrNull { it.id == pointerId }
+                            if (change == null || !change.pressed) {
+                                if (change != null) {
+                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    if (isDragging) change.consume()
+                                }
+                                stopDrag(cancel = false)
                             }
                         }
                     }
                 }
+            } finally {
+                dragChannel?.close()
             }
         }
     }

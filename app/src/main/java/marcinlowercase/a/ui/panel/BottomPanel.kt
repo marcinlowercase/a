@@ -225,9 +225,11 @@ fun BottomPanel(
     SideEffect {
         wasPanelVisible = uiState.value.isBottomPanelVisible
     }
+    val useCursorFade = viewModel.lastMousePosition.value != null ||
+        (isFloatingLayout && floatingAnchor == FloatingPanelAnchor.CURSOR)
     val enterTransition = when {
         isModeSwitch -> slideInHorizontally(tween(speed)) { -it }
-        isFloatingLayout && floatingAnchor == FloatingPanelAnchor.CURSOR -> fadeIn(tween(speed))
+        useCursorFade -> fadeIn(tween(speed))
         isFloatingLayout && floatingAnchor == FloatingPanelAnchor.LEFT -> slideInHorizontally(tween(speed)) { -it }
         isFloatingLayout && floatingAnchor == FloatingPanelAnchor.RIGHT -> slideInHorizontally(tween(speed)) { it }
         isFloatingLayout && floatingAnchor == FloatingPanelAnchor.TOP -> slideInVertically(tween(speed)) { -it }
@@ -235,7 +237,7 @@ fun BottomPanel(
     }
     val exitTransition = when {
         uiState.value.isBottomPanelVisible -> slideOutHorizontally(tween(speed)) { -it }
-        isFloatingLayout && floatingAnchor == FloatingPanelAnchor.CURSOR -> fadeOut(tween(speed))
+        useCursorFade -> fadeOut(tween(speed))
         isFloatingLayout && floatingAnchor == FloatingPanelAnchor.LEFT -> slideOutHorizontally(tween(speed)) { -it }
         isFloatingLayout && floatingAnchor == FloatingPanelAnchor.RIGHT -> slideOutHorizontally(tween(speed)) { it }
         isFloatingLayout && floatingAnchor == FloatingPanelAnchor.TOP -> slideOutVertically(tween(speed)) { -it }
@@ -1855,7 +1857,19 @@ fun BottomPanel(
                         }
                     }
 
-                    Box(modifier = Modifier.fillMaxWidth().then(urlBarModifier)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(urlBarModifier)
+                            .onSizeChanged { size ->
+                                if (isFloatingLayout && size.height > 0) {
+                                    val h = size.height.toFloat()
+                                    if (kotlin.math.abs(viewModel.floatingUrlBarHeightPx.floatValue - h) > 0.5f) {
+                                        viewModel.floatingUrlBarHeightPx.floatValue = h
+                                    }
+                                }
+                            }
+                    ) {
                         var wasUrlFieldFocused by remember { mutableStateOf(false) }
                         TextField(
                             modifier = Modifier
@@ -2746,12 +2760,20 @@ fun BottomPanel(
                                 ) {
                                     androidx.compose.animation.AnimatedVisibility(
                                         visible = effectiveAnyRightPanelVisible,
-                                        enter = slideInVertically(
-                                            animationSpec = tween(settings.value.animationSpeedForLayer(1))
-                                        ) { it + bottomTravelPx },
-                                        exit = slideOutVertically(
-                                            animationSpec = tween(settings.value.animationSpeedForLayer(1))
-                                        ) { it + bottomTravelPx }
+                                        enter = if (useCursorFade) {
+                                            fadeIn(tween(settings.value.animationSpeedForLayer(1)))
+                                        } else {
+                                            slideInVertically(
+                                                animationSpec = tween(settings.value.animationSpeedForLayer(1))
+                                            ) { it + bottomTravelPx }
+                                        },
+                                        exit = if (useCursorFade) {
+                                            fadeOut(tween(settings.value.animationSpeedForLayer(1)))
+                                        } else {
+                                            slideOutVertically(
+                                                animationSpec = tween(settings.value.animationSpeedForLayer(1))
+                                            ) { it + bottomTravelPx }
+                                        }
                                     ) {
                                         Column(
                                             modifier = Modifier

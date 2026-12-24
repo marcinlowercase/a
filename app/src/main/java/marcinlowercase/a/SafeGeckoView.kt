@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Rect
 import android.os.SystemClock
 import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -24,6 +25,7 @@ class SafeGeckoView(context: Context) : GeckoView(context) {
     private var suppressFocusRequest = false
     var shouldKeepSessionActive: (() -> Boolean)? = null
     var onImeAnimationStateChanged: ((Int) -> Unit)? = null
+    var onPreImeKeyEvent: ((KeyEvent) -> Boolean)? = null
     private var activeImeAnimCount = 0
     private var lastWindowVisibility = VISIBLE
     private lateinit var observedHolders: MutableSet<SurfaceHolder>
@@ -173,6 +175,11 @@ class SafeGeckoView(context: Context) : GeckoView(context) {
                 }
             }
         }
+    }
+
+    override fun dispatchKeyEventPreIme(event: KeyEvent): Boolean {
+        if (onPreImeKeyEvent?.invoke(event) == true) return true
+        return super.dispatchKeyEventPreIme(event)
     }
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {

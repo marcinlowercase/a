@@ -41,6 +41,10 @@ class KeyboardShortcutManager(private val context: Context) {
     private var shiftDownPendingTap = false
     private var shiftDownTimeMs = 0L
     private var lastCleanShiftTapMs = 0L
+    private var lastShiftEventAction = -1
+    private var lastShiftEventKeyCode = -1
+    private var lastShiftEventTimeMs = -1L
+    private var lastShiftEventDownTimeMs = -1L
 
     enum class MouseTouchResult {
         PASS_THROUGH,
@@ -66,7 +70,11 @@ class KeyboardShortcutManager(private val context: Context) {
 
     private fun triggerMouseShowBottomPanel(viewModel: BrowserViewModel) {
         viewModel.contextMenuData.value = null
-        executeShortcut(BrowserShortcut.SHOW_BOTTOM_PANEL, viewModel)
+        executeShortcut(
+            BrowserShortcut.SHOW_BOTTOM_PANEL,
+            viewModel,
+            anchorToCursor = true
+        )
         cancelActiveLeftPointer = true
     }
 
@@ -77,6 +85,7 @@ class KeyboardShortcutManager(private val context: Context) {
             isLeftMouseDown = false
             isRightChordPressed = false
             cancelActiveLeftPointer = false
+            viewModel.lastMousePosition.value = null
             return MouseTouchResult.PASS_THROUGH
         }
         if (ev.actionMasked != MotionEvent.ACTION_CANCEL) {
@@ -128,7 +137,13 @@ class KeyboardShortcutManager(private val context: Context) {
     fun handleGenericMotionEvent(ev: MotionEvent, viewModel: BrowserViewModel): MouseTouchResult {
         val isMouse = ev.isFromSource(InputDevice.SOURCE_MOUSE) ||
                 (ev.pointerCount > 0 && ev.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE)
-        if (isMouse && ev.actionMasked != MotionEvent.ACTION_CANCEL && ev.actionMasked != MotionEvent.ACTION_HOVER_EXIT) {
+        val isHover = ev.actionMasked == MotionEvent.ACTION_HOVER_MOVE ||
+                ev.actionMasked == MotionEvent.ACTION_HOVER_ENTER
+        if ((isMouse || isHover) &&
+            ev.actionMasked != MotionEvent.ACTION_CANCEL &&
+            ev.actionMasked != MotionEvent.ACTION_HOVER_EXIT &&
+            ev.x.isFinite() && ev.y.isFinite()
+        ) {
             viewModel.lastMousePosition.value = Offset(ev.x, ev.y)
         }
         if (!isMouse || !isLeftMouseDown || cancelActiveLeftPointer || !canShowBottomPanelWithMouse(viewModel)) {
@@ -177,6 +192,80 @@ class KeyboardShortcutManager(private val context: Context) {
         _isPendingNewTab.value = false
     }
 
+    fun handlePreImeKeyEvent(event: KeyEvent, viewModel: BrowserViewModel): Boolean {
+        val isShiftKey = event.keyCode == KeyEvent.KEYCODE_SHIFT_LEFT ||
+                event.keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT
+        if (isShiftKey) {
+            return handleShiftKeyEvent(event, viewModel)
+        }
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            cancelShiftTap()
+        }
+        return false
+    }
+
+    private fun handleShiftKeyEvent(event: KeyEvent, viewModel: BrowserViewModel): Boolean {
+        // deduplicate events already observed pre-ime before reaching activity dispatch
+        if (event.action == lastShiftEventAction &&
+            event.keyCode == lastShiftEventKeyCode &&
+            event.eventTime == lastShiftEventTimeMs &&
+            event.downTime == lastShiftEventDownTimeMs
+        ) {
+            return false
+        }
+        lastShiftEventAction = event.action
+        lastShiftEventKeyCode = event.keyCode
+        lastShiftEventTimeMs = event.eventTime
+        lastShiftEventDownTimeMs = event.downTime
+
+        val uiState = viewModel.uiState.value
+        val isCtrl = event.isCtrlPressed
+        val isAlt = event.isAltPressed
+        val isMeta = event.isMetaPressed
+
+        if (!isCtrl && !isAlt && !isMeta) {
+            when (event.action) {
+                KeyEvent.ACTION_DOWN -> {
+                    if (event.repeatCount == 0) {
+                        shiftDownPendingTap = true
+                        shiftDownTimeMs = event.eventTime
+                    } else {
+                        cancelShiftTap()
+                    }
+                }
+
+                KeyEvent.ACTION_UP -> {
+                    val isQuickTap = shiftDownPendingTap &&
+                            (event.eventTime - shiftDownTimeMs) <= 300L
+                    shiftDownPendingTap = false
+                    if (isQuickTap) {
+                        val now = event.eventTime
+                        if (lastCleanShiftTapMs != 0L && (now - lastCleanShiftTapMs) <= 400L) {
+                            lastCleanShiftTapMs = 0L
+                            if (!viewModel.isStandaloneMode.value &&
+                                uiState.appState == AppState.REGULAR &&
+                                !uiState.isBottomPanelVisible
+                            ) {
+                                executeShortcut(
+                                    BrowserShortcut.SHOW_BOTTOM_PANEL,
+                                    viewModel,
+                                    anchorToCursor = true
+                                )
+                            }
+                        } else {
+                            lastCleanShiftTapMs = now
+                        }
+                    } else {
+                        lastCleanShiftTapMs = 0L
+                    }
+                }
+            }
+        } else {
+            cancelShiftTap()
+        }
+        return false
+    }
+
     fun handleKeyEvent(event: KeyEvent, viewModel: BrowserViewModel): Boolean {
         val uiState = viewModel.uiState.value
         val isCtrl = event.isCtrlPressed
@@ -187,51 +276,13 @@ class KeyboardShortcutManager(private val context: Context) {
         val isShiftKey = event.keyCode == KeyEvent.KEYCODE_SHIFT_LEFT ||
                 event.keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT
         if (isShiftKey) {
-            if (!isCtrl && !isAlt && !isMeta) {
-                when (event.action) {
-                    KeyEvent.ACTION_DOWN -> {
-                        if (event.repeatCount == 0) {
-                            shiftDownPendingTap = true
-                            shiftDownTimeMs = event.eventTime
-                        } else {
-                            cancelShiftTap()
-                        }
-                    }
-
-                    KeyEvent.ACTION_UP -> {
-                        val isQuickTap = shiftDownPendingTap &&
-                                (event.eventTime - shiftDownTimeMs) <= 300L
-                        shiftDownPendingTap = false
-                        if (isQuickTap) {
-                            val now = event.eventTime
-                            if (lastCleanShiftTapMs != 0L && (now - lastCleanShiftTapMs) <= 400L) {
-                                lastCleanShiftTapMs = 0L
-                                if (!viewModel.isStandaloneMode.value &&
-                                    uiState.appState == AppState.REGULAR &&
-                                    !uiState.isBottomPanelVisible
-                                ) {
-                                    executeShortcut(
-                                        BrowserShortcut.SHOW_BOTTOM_PANEL,
-                                        viewModel,
-                                        anchorToCursor = true
-                                    )
-                                }
-                            } else {
-                                lastCleanShiftTapMs = now
-                            }
-                        } else {
-                            lastCleanShiftTapMs = 0L
-                        }
-                    }
-                }
-            } else {
-                cancelShiftTap()
-            }
-            return false
+            return handleShiftKeyEvent(event, viewModel)
         }
 
-        // any non-shift key cancels an in-progress shift tap or double-shift sequence
-        cancelShiftTap()
+        // any non-shift key down cancels an in-progress shift tap or double-shift sequence
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            cancelShiftTap()
+        }
 
         val shortcut = when {
             // shift + esc sends the browser to home screen in the background
@@ -402,7 +453,7 @@ class KeyboardShortcutManager(private val context: Context) {
                     _shortcutEvents.tryEmit(BrowserShortcut.FOCUS_OR_EDIT_URL)
                 } else if (!uiState.isPinningApp && !uiState.isCreatingProfile && !uiState.isRenamingProfile) {
                     if (!uiState.isBottomPanelVisible) {
-                        viewModel.bottomPanelCursorAnchor.value = null
+                        viewModel.bottomPanelCursorAnchor.value = viewModel.lastMousePosition.value
                     }
                     _pendingUrlFocusAction.value = UrlFocusAction.SELECT_ALL
                     viewModel.updateUI {
@@ -441,7 +492,7 @@ class KeyboardShortcutManager(private val context: Context) {
                     _shortcutEvents.tryEmit(BrowserShortcut.NEW_TAB)
                 } else {
                     if (!uiState.isBottomPanelVisible) {
-                        viewModel.bottomPanelCursorAnchor.value = null
+                        viewModel.bottomPanelCursorAnchor.value = viewModel.lastMousePosition.value
                     }
                     _pendingUrlFocusAction.value = UrlFocusAction.EMPTY
                     viewModel.updateUI {
@@ -538,7 +589,7 @@ class KeyboardShortcutManager(private val context: Context) {
 
             BrowserShortcut.OPEN_DOWNLOADS -> {
                 if (!uiState.isBottomPanelVisible) {
-                    viewModel.bottomPanelCursorAnchor.value = null
+                    viewModel.bottomPanelCursorAnchor.value = viewModel.lastMousePosition.value
                 }
                 val wasTextFocused = uiState.isFocusOnUrlTextField || uiState.isFocusOnIconUrlTextField
                 _pendingUrlFocusAction.value = null
@@ -572,7 +623,7 @@ class KeyboardShortcutManager(private val context: Context) {
 
             BrowserShortcut.OPEN_FIND_IN_PAGE -> {
                 if (!uiState.isBottomPanelVisible) {
-                    viewModel.bottomPanelCursorAnchor.value = null
+                    viewModel.bottomPanelCursorAnchor.value = viewModel.lastMousePosition.value
                 }
                 _isPendingNewTab.value = false
                 val isAlreadyFocused = uiState.isFocusOnUrlTextField || viewModel.landscapeInputSession.value != null
@@ -613,7 +664,8 @@ class KeyboardShortcutManager(private val context: Context) {
                 viewModel.updateUI {
                     it.copy(
                         isUrlBarVisible = true,
-                        isBottomPanelVisible = true
+                        isBottomPanelVisible = true,
+                        isTabsPanelVisible = if (viewModel.browserSettings.value.isTabsPanelLock) true else it.isTabsPanelVisible
                     )
                 }
             }

@@ -101,6 +101,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
@@ -108,7 +109,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -4331,14 +4334,18 @@ fun BrowserScreen(
             viewModel.contextMenuData.value,
             viewModel.choiceState.value
         ) {
+            val nextBottomPanelVisible = uiState.value.isUrlBarVisible
+                    || uiState.value.isPermissionPanelVisible
+                    || uiState.value.isPromptPanelVisible
+                    || viewModel.confirmationState.value != null
+                    || viewModel.contextMenuData.value != null
+                    || viewModel.choiceState.value != null
+            if (nextBottomPanelVisible && !uiState.value.isBottomPanelVisible) {
+                viewModel.bottomPanelCursorAnchor.value = viewModel.lastMousePosition.value
+            }
             viewModel.updateUI {
                 it.copy(
-                    isBottomPanelVisible = uiState.value.isUrlBarVisible
-                            || uiState.value.isPermissionPanelVisible
-                            || uiState.value.isPromptPanelVisible
-                            || viewModel.confirmationState.value != null
-                            || viewModel.contextMenuData.value != null
-                            || viewModel.choiceState.value != null
+                    isBottomPanelVisible = nextBottomPanelVisible
                 )
             }
         }
@@ -4832,6 +4839,9 @@ fun BrowserScreen(
                                                                 onImeAnimationStateChanged = { phase ->
                                                                     imeAnimPhase = phase
                                                                 }
+                                                                onPreImeKeyEvent = { event ->
+                                                                    viewModel.keyboardShortcutManager.handlePreImeKeyEvent(event, viewModel)
+                                                                }
                                                                 shouldKeepSessionActive = {
                                                                     settingsState.value.isEnabledBackgroundPlayback &&
                                                                         session?.let { s ->
@@ -4944,6 +4954,9 @@ fun BrowserScreen(
                                                             }
                                                             geckoView.onImeAnimationStateChanged = { phase ->
                                                                 imeAnimPhase = phase
+                                                            }
+                                                            geckoView.onPreImeKeyEvent = { event ->
+                                                                viewModel.keyboardShortcutManager.handlePreImeKeyEvent(event, viewModel)
                                                             }
                                                             geckoViewRef.value = geckoView
                                                             mainActivity.activeGeckoView = geckoView
@@ -5092,10 +5105,11 @@ fun BrowserScreen(
                     if (!isPipMode) {
 
 
+                        val useCursorOverlayFade = viewModel.lastMousePosition.value != null
                         AnimatedVisibility(
                             visible = viewModel.dateTimeState.value != null,
-                            enter = slideInVertically { (it * 1.5).toInt() },
-                            exit = slideOutVertically { (it * 1.5).toInt() },
+                            enter = if (useCursorOverlayFade) fadeIn(tween(settings.animationSpeedForLayer(0))) else slideInVertically { (it * 1.5).toInt() },
+                            exit = if (useCursorOverlayFade) fadeOut(tween(settings.animationSpeedForLayer(0))) else slideOutVertically { (it * 1.5).toInt() },
                             modifier = Modifier
                                 .windowInsetsPadding(WindowInsets.ime)
                                 .align(Alignment.BottomCenter)
@@ -5108,8 +5122,8 @@ fun BrowserScreen(
 
                         AnimatedVisibility(
                             visible = viewModel.choiceState.value != null,
-                            enter = slideInVertically { (it * 1.5).toInt() },
-                            exit = slideOutVertically { (it * 1.5).toInt() },
+                            enter = if (useCursorOverlayFade) fadeIn(tween(settings.animationSpeedForLayer(0))) else slideInVertically { (it * 1.5).toInt() },
+                            exit = if (useCursorOverlayFade) fadeOut(tween(settings.animationSpeedForLayer(0))) else slideOutVertically { (it * 1.5).toInt() },
                             modifier = Modifier
                                 .windowInsetsPadding(WindowInsets.ime)
                                 .align(Alignment.BottomCenter)
@@ -5122,8 +5136,8 @@ fun BrowserScreen(
 
                         AnimatedVisibility(
                             visible = viewModel.colorState.value != null,
-                            enter = slideInVertically { (it * 1.5).toInt() },
-                            exit = slideOutVertically { (it * 1.5).toInt() },
+                            enter = if (useCursorOverlayFade) fadeIn(tween(settings.animationSpeedForLayer(0))) else slideInVertically { (it * 1.5).toInt() },
+                            exit = if (useCursorOverlayFade) fadeOut(tween(settings.animationSpeedForLayer(0))) else slideOutVertically { (it * 1.5).toInt() },
                             modifier = Modifier
                                 .windowInsetsPadding(WindowInsets.ime)
                                 .align(Alignment.BottomCenter)
@@ -5366,11 +5380,15 @@ fun BrowserScreen(
 
                         if (isFloatingLayout) {
                             var floatingContainerSize by remember { mutableStateOf(IntSize.Zero) }
+                            var floatingContainerOriginInWindow by remember { mutableStateOf(Offset.Zero) }
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .padding(backSquarePaddingValue)
-                                    .onSizeChanged { floatingContainerSize = it }
+                                    .onGloballyPositioned { coords ->
+                                        floatingContainerSize = coords.size
+                                        floatingContainerOriginInWindow = coords.positionInWindow()
+                                    }
                             ) {
                                 val containerW = when {
                                     floatingContainerSize.width > 0 -> floatingContainerSize.width.toFloat()
@@ -5385,13 +5403,6 @@ fun BrowserScreen(
                                 val padPx = with(density) { settings.padding.dp.toPx() }
                                 val minRenderableSizePx = (padPx * 2f) + 2f
                                 if (containerW >= minRenderableSizePx && containerH >= minRenderableSizePx) {
-                                    val layoutDirection = LocalLayoutDirection.current
-                                    val containerStartPadPx = with(density) {
-                                        backSquarePaddingValue.calculateLeftPadding(layoutDirection).toPx()
-                                    }
-                                    val containerTopPadPx = with(density) {
-                                        backSquarePaddingValue.calculateTopPadding().toPx()
-                                    }
                                     val containerBottomPadPx = with(density) {
                                         backSquarePaddingValue.calculateBottomPadding().toPx()
                                     }
@@ -5405,47 +5416,43 @@ fun BrowserScreen(
                                     val floatingAnchor: FloatingPanelAnchor
 
                                     if (cursorAnchor != null) {
-                                        val cursorX = (cursorAnchor.x - containerStartPadPx).coerceIn(0f, containerW)
-                                        val cursorY = (cursorAnchor.y - containerTopPadPx).coerceIn(0f, containerH)
-                                        val urlBarOuterHeightPx = with(density) {
-                                            (settings.heightForLayer(1) + settings.padding * 2).dp.toPx()
-                                        }
-                                        val halfUrlBarPx = urlBarOuterHeightPx / 2f
+                                        val cursorX = (cursorAnchor.x - floatingContainerOriginInWindow.x).coerceIn(0f, containerW)
+                                        val cursorY = (cursorAnchor.y - floatingContainerOriginInWindow.y).coerceIn(0f, containerH)
+                                        val urlBarH = viewModel.floatingUrlBarHeightPx.floatValue.takeIf { it > 0f }
+                                            ?: with(density) { settings.heightForLayer(1).dp.toPx() }
                                         val panelStartPx = (cursorX - (panelOuterWidthPx / 2f))
                                             .coerceIn(0f, (containerW - panelOuterWidthPx).coerceAtLeast(0f))
+                                        val maxAvailableH = (containerH - imeOverlapPx).coerceAtLeast(0f)
+                                        val halfUrlBarFromBottomPx = padPx + (urlBarH / 2f)
                                         floatingAnchor = FloatingPanelAnchor.CURSOR
-
-                                        if (cursorY < containerH * 0.5f) {
-                                            // center url bar vertically on cursor in top half
-                                            val panelTopPx = (cursorY - halfUrlBarPx)
-                                                .coerceIn(0f, (containerH - urlBarOuterHeightPx).coerceAtLeast(0f))
-                                            maxInnerHeightDp = with(density) {
-                                                (containerH - imeOverlapPx - panelTopPx - (padPx * 2)).coerceAtLeast(120f).toDp()
-                                            }
-                                            floatingModifier = Modifier
-                                                .align(Alignment.TopStart)
-                                                .padding(
-                                                    start = with(density) { panelStartPx.toDp() },
-                                                    top = with(density) { panelTopPx.toDp() }
-                                                )
-                                                .width(with(density) { panelOuterWidthPx.toDp() })
-                                        } else {
-                                            // center url bar vertically on cursor in bottom half
-                                            val baseBottomOffsetPx = (containerH - (cursorY + halfUrlBarPx))
-                                                .coerceIn(0f, (containerH - urlBarOuterHeightPx).coerceAtLeast(0f))
-                                            val effectiveBottomOffsetPx = maxOf(baseBottomOffsetPx, imeOverlapPx)
-                                            maxInnerHeightDp = with(density) {
-                                                (containerH - effectiveBottomOffsetPx - (padPx * 2)).coerceAtLeast(120f).toDp()
-                                            }
-                                            floatingModifier = Modifier
-                                                .align(Alignment.BottomStart)
-                                                .padding(
-                                                    start = with(density) { panelStartPx.toDp() },
-                                                    bottom = with(density) { effectiveBottomOffsetPx.toDp() }
-                                                )
-                                                .width(with(density) { panelOuterWidthPx.toDp() })
+                                        // give cursor panel full screen height so edges clamp position instead of distorting size
+                                        maxInnerHeightDp = with(density) {
+                                            (maxAvailableH - (padPx * 2)).coerceAtLeast(0f).toDp()
                                         }
+                                        floatingModifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .layout { measurable, constraints ->
+                                                val panelW = panelOuterWidthPx.roundToInt().coerceIn(0, constraints.maxWidth)
+                                                val maxH = maxAvailableH.roundToInt().coerceIn(0, constraints.maxHeight)
+                                                val placeable = measurable.measure(
+                                                    constraints.copy(
+                                                        minWidth = panelW,
+                                                        maxWidth = panelW,
+                                                        minHeight = 0,
+                                                        maxHeight = maxH
+                                                    )
+                                                )
+                                                val desiredBottomPx = (cursorY + halfUrlBarFromBottomPx).coerceIn(0f, maxH.toFloat())
+                                                val clampedTopPx = (desiredBottomPx - placeable.height)
+                                                    .coerceIn(0f, (maxH - placeable.height).coerceAtLeast(0).toFloat())
+                                                val x = panelStartPx.roundToInt()
+                                                    .coerceIn(0, (constraints.maxWidth - placeable.width).coerceAtLeast(0))
+                                                layout(constraints.maxWidth, constraints.maxHeight) {
+                                                    placeable.place(x, clampedTopPx.roundToInt())
+                                                }
+                                            }
                                     } else {
+
                                         val bsSizePx = with(density) { settings.heightForLayer(1).dp.toPx() }
                                         val bsVisibleW = (containerW - bsSizePx - (padPx * 2)).coerceAtLeast(0f)
                                         val bsVisibleH = (containerH - bsSizePx - (padPx * 2)).coerceAtLeast(0f)

@@ -51,6 +51,7 @@ import kotlinx.coroutines.launch
 import marcinlowercase.a.R
 import marcinlowercase.a.core.enum_class.ContextMenuType
 import marcinlowercase.a.core.function.copyImageToClipboard
+import marcinlowercase.a.core.function.mouseHorizontalPagerScroll
 import marcinlowercase.a.ui.viewmodel.LocalBrowserViewModel
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.platform.nativeClipboardManager
@@ -296,8 +297,12 @@ fun ContextMenuPanel(
                     }
                 }
             }
-            HorizontalPager(state = contextMenuPanelPagerState,
-                modifier = Modifier
+            HorizontalPager(
+                state = contextMenuPanelPagerState,
+                modifier = Modifier.mouseHorizontalPagerScroll(
+                    contextMenuPanelPagerState,
+                    enabled = pageCount > 1
+                )
             ) { pageIndex ->
             // URL
                 val urlSrc =if (pageIndex == 0) targetUrl else secondTargetUrl

@@ -488,7 +488,6 @@ fun BackSquare(
                                                 imm?.hideSoftInputFromWindow(gv.windowToken, 0)
                                             }
 
-                                            viewModel.bottomPanelCursorAnchor.value = null
                                             viewModel.updateUI {
                                                 it.copy(isUrlBarVisible = true)
                                             }
@@ -546,7 +545,6 @@ fun BackSquare(
                             } else {
                                 // tap
                                 coroutineScope.launch {
-                                    viewModel.bottomPanelCursorAnchor.value = null
                                     viewModel.updateUI { it.copy(isUrlBarVisible = true) }
                                 }
                             }
