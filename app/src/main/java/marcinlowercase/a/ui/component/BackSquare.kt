@@ -261,8 +261,12 @@ fun BackSquare(
                 }
             }
     ) {
+    val isBackSquareInteractive = !uiState.value.isBottomPanelVisible &&
+        !uiState.value.isOnFullscreenVideo &&
+        !uiState.value.isOtherPanelVisible &&
+        !viewModel.isStandaloneMode.value
     AnimatedVisibility(
-        visible = !uiState.value.isBottomPanelVisible && !uiState.value.isOnFullscreenVideo && !uiState.value.isOtherPanelVisible && !viewModel.isStandaloneMode.value,
+        visible = isBackSquareInteractive,
         modifier = Modifier.fillMaxSize(),
         enter = fadeIn(tween(settings.value.animationSpeedForLayer(0))),
         exit = fadeOut(tween(settings.value.animationSpeedForLayer(0)))
@@ -284,18 +288,23 @@ fun BackSquare(
                     .graphicsLayer {
                         alpha = squareAlpha.value
                     }
-                    .pointerHoverIcon(PointerIcon.Hand)
                     .registerPointerIconOverlay(
                         viewModel,
                         "back_square",
-                        enabled = !uiState.value.isBottomPanelVisible &&
-                            !uiState.value.isOnFullscreenVideo &&
-                            !uiState.value.isOtherPanelVisible &&
-                            !viewModel.isStandaloneMode.value
+                        enabled = isBackSquareInteractive
                     )
-                    .pointerInput(activeSession, uiState.value.isCursorMode) {
+                    // detach pointer handlers immediately so taps pass through while fading out
+                    .then(
+                        if (isBackSquareInteractive) {
+                            Modifier
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .pointerInput(activeSession, uiState.value.isCursorMode) {
                         if (!uiState.value.isCursorMode) awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
+                            val curUi = viewModel.uiState.value
+                            if (curUi.isBottomPanelVisible || curUi.isOnFullscreenVideo || curUi.isOtherPanelVisible || viewModel.isStandaloneMode.value) {
+                                return@awaitEachGesture
+                            }
                             if (down.type == PointerType.Mouse && !currentEvent.buttons.isPrimaryPressed) {
                                 return@awaitEachGesture
                             }
@@ -577,6 +586,10 @@ fun BackSquare(
                         // cursor mode
                         else awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
+                            val curUi = viewModel.uiState.value
+                            if (curUi.isBottomPanelVisible || curUi.isOnFullscreenVideo || curUi.isOtherPanelVisible || viewModel.isStandaloneMode.value) {
+                                return@awaitEachGesture
+                            }
                             if (down.type == PointerType.Mouse && !currentEvent.buttons.isPrimaryPressed) {
                                 return@awaitEachGesture
                             }
@@ -610,7 +623,11 @@ fun BackSquare(
                                 }
                             }
                         }
-                    }
+                                }
+                        } else {
+                            Modifier
+                        }
+                    )
                     .clip(RoundedCornerShape(settings.value.cornerRadiusForLayer(1).dp))
 //                    .border(
 //                        width = 0.5.dp,

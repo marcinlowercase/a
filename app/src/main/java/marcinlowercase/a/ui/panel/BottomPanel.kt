@@ -44,6 +44,7 @@ import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
@@ -64,7 +65,7 @@ import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -468,6 +469,10 @@ fun BottomPanel(
         exit = exitTransition
     ) {
         val morphProgressState = morphAnim.asState()
+        val isMorphActive by remember {
+            derivedStateOf { morphAnim.value < 0.999f }
+        }
+        val isDrawerMorphing = usePixelMorph && (isMorphActive || isMorphAnimating || !shouldShowPanel)
         val cardRadiusPx = with(LocalDensity.current) { settings.value.cornerRadiusForLayer(1).dp.toPx() }
         val singlePanelBounds = remember { mutableStateOf<Rect?>(null) }
         val doubleDrawerBounds = remember { mutableStateOf<Rect?>(null) }
@@ -2719,7 +2724,8 @@ fun BottomPanel(
                             useLiveLayout = useLiveLayout,
                             isRightEdge = isUrlBarOnRight,
                             cornerRadiusDp = settings.value.cornerRadiusForLayer(1).dp,
-                            pillBackgroundColor = MaterialTheme.colorScheme.surfaceContainer
+                            pillBackgroundColor = MaterialTheme.colorScheme.surfaceContainer,
+                            isMorphing = isDrawerMorphing
                         ) {
                             Box(
                                 modifier = Modifier
@@ -2730,7 +2736,7 @@ fun BottomPanel(
                                     )
                                     .onGloballyPositioned { coords ->
                                         if (coords.isAttached) {
-                                            doubleDrawerBounds.value = coords.boundsInWindow()
+                                            doubleDrawerBounds.value = coords.unclippedBoundsInWindow()
                                         }
                                     }
                             ) {
@@ -2898,7 +2904,7 @@ fun BottomPanel(
                                         .padding(horizontal = settings.value.padding.dp)
                                         .onGloballyPositioned { coords ->
                                             if (coords.isAttached) {
-                                                doubleUrlHalfBounds.value = coords.boundsInWindow()
+                                                doubleUrlHalfBounds.value = coords.unclippedBoundsInWindow()
                                             }
                                         }
                                 ) {
@@ -3127,7 +3133,7 @@ fun BottomPanel(
                                                 .fillMaxWidth()
                                                 .onGloballyPositioned { coords ->
                                                     if (coords.isAttached) {
-                                                        doubleTabsHalfBounds.value = coords.boundsInWindow()
+                                                        doubleTabsHalfBounds.value = coords.unclippedBoundsInWindow()
                                                     }
                                                 }
                                         ) {
@@ -3296,7 +3302,7 @@ fun BottomPanel(
                         )
                         .onGloballyPositioned { coords ->
                             if (coords.isAttached) {
-                                singlePanelBounds.value = coords.boundsInWindow()
+                                singlePanelBounds.value = coords.unclippedBoundsInWindow()
                             }
                         }
                 ) {
@@ -3797,6 +3803,7 @@ private fun LandscapeOptionsWrapper(
     isRightEdge: Boolean,
     cornerRadiusDp: Dp,
     pillBackgroundColor: Color,
+    isMorphing: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val safeWidth = if (targetWidthPx.isNaN()) 0f else targetWidthPx
@@ -3809,8 +3816,15 @@ private fun LandscapeOptionsWrapper(
                 start = if (isRightEdge) 0.dp else outerPillPadDp,
                 end = if (isRightEdge) outerPillPadDp else 0.dp
             )
-            .clip(RoundedCornerShape(cornerRadiusDp))
-            .background(pillBackgroundColor)
+            .then(
+                if (!isMorphing) {
+                    Modifier
+                        .clip(RoundedCornerShape(cornerRadiusDp))
+                        .background(pillBackgroundColor)
+                } else {
+                    Modifier
+                }
+            )
     } else {
         Modifier
     }
@@ -3818,7 +3832,8 @@ private fun LandscapeOptionsWrapper(
     Box(modifier = outerPillModifier) {
         Layout(
             content = content,
-            modifier = Modifier.clipToBounds()
+            // allow the vertical drawer to fly outside its column toward the back square during morph
+            modifier = if (isMorphing) Modifier else Modifier.clipToBounds()
         ) { measurables, constraints ->
             val placeable = measurables.first().measure(
                 constraints.copy(
@@ -3870,6 +3885,16 @@ private fun LandscapeAppsWrapper(
             placeable.place(0, 0)
         }
     }
+}
+
+private fun LayoutCoordinates.unclippedBoundsInWindow(): Rect {
+    val topLeft = positionInWindow()
+    return Rect(
+        left = topLeft.x,
+        top = topLeft.y,
+        right = topLeft.x + size.width.toFloat(),
+        bottom = topLeft.y + size.height.toFloat()
+    )
 }
 
 private class MorphClipShape(
