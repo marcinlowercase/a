@@ -249,6 +249,55 @@ open class MainActivity : ComponentActivity() {
         // keeps track of the one allowed full browser window globally
         var currentFullBrowserInstance: java.lang.ref.WeakReference<MainActivity>? = null
         private val activeInstances = mutableListOf<java.lang.ref.WeakReference<MainActivity>>()
+        private var lastSyncedGeckoDisplaySig: String = ""
+
+        fun syncGeckoDisplayMetrics(
+            activity: Activity,
+            runtime: GeckoRuntime,
+            displayId: Int
+        ) {
+            val displayManager = activity.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+            val targetDisplay = displayManager?.getDisplay(displayId)
+                ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) activity.display else null
+            val displayContext = if (targetDisplay != null) {
+                runCatching { activity.createDisplayContext(targetDisplay) }.getOrNull() ?: activity
+            } else {
+                activity
+            }
+            val dm = displayContext.resources.displayMetrics
+            val screenRect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && getCurrentDisplayId(activity) == displayId) {
+                val b = activity.windowManager.maximumWindowMetrics.bounds
+                android.graphics.Rect(0, 0, b.width(), b.height())
+            } else {
+                android.graphics.Rect(0, 0, dm.widthPixels, dm.heightPixels)
+            }
+            val sig = "$displayId|${dm.density}|${dm.densityDpi}|${screenRect.width()}x${screenRect.height()}"
+            if (sig == lastSyncedGeckoDisplaySig) return
+            lastSyncedGeckoDisplaySig = sig
+
+            // update geckoview's cached display metrics before reattaching on the new display
+            val shellClass = runCatching { Class.forName("org.mozilla.gecko.GeckoAppShell") }.getOrNull()
+            if (shellClass != null) {
+                runCatching {
+                    shellClass.getDeclaredField("sDensity").apply { isAccessible = true }
+                        .set(null, java.lang.Float.valueOf(dm.density))
+                }
+                runCatching {
+                    shellClass.getDeclaredField("sDensityDpi").apply { isAccessible = true }
+                        .setInt(null, dm.densityDpi)
+                }
+                runCatching {
+                    shellClass.getMethod("setScreenSizeOverride", android.graphics.Rect::class.java)
+                        .invoke(null, screenRect)
+                }
+                runCatching {
+                    shellClass.getMethod("setDisplayId", Int::class.javaPrimitiveType)
+                        .invoke(null, displayId)
+                }
+            }
+            runtime.orientationChanged(activity.resources.configuration.orientation)
+            runtime.configurationChanged(activity.resources.configuration)
+        }
         private val pendingTabTransientStates = mutableMapOf<Long, TabTransientSnapshot>()
 
         const val ACTION_PIP_PREV_TRACK = "marcinlowercase.a.PIP_PREV_TRACK"
@@ -1403,6 +1452,9 @@ open class MainActivity : ComponentActivity() {
             } else if (!hasAnyActivityInPip()) {
                 gm.setPipMode(false)
                 gm.setNotificationPlayPauseHidden(false)
+            }
+            if (!isPipMode) {
+                syncGeckoDisplayMetrics(this, gm.runtime, getCurrentDisplayId(this))
             }
             if (viewModel.isPipIsolatedMode.value && !wasPipDismissed && !isReclaimingPipTab && !isClosingIsolatedPipWindow) {
                 mergeBackFromFullBrowserInstance()
@@ -3133,6 +3185,21 @@ fun BrowserScreen(
             }
         }
 
+        var geckoDisplayKey by remember { mutableIntStateOf(liveDisplayId) }
+        var geckoDensityKey by remember { mutableIntStateOf(configuration.densityDpi) }
+        if (!isInPipOrVideoFullscreen) {
+            geckoDisplayKey = liveDisplayId
+            geckoDensityKey = configuration.densityDpi
+            remember(geckoDisplayKey, geckoDensityKey, configuration.orientation) {
+                MainActivity.syncGeckoDisplayMetrics(
+                    activity = activity,
+                    runtime = viewModel.geckoManager.runtime,
+                    displayId = geckoDisplayKey
+                )
+            }
+        }
+
+
         val liveWindowMode = resolveWindowMode(activity)
         LaunchedEffect(
             activity.isInMultiWindowMode,
@@ -4768,8 +4835,8 @@ fun BrowserScreen(
                                 }
                             },
                     ) {
-                        // Webview Container
-                        key(viewModel.sessionRefreshTrigger.intValue) {
+                        // webview container
+                        key(viewModel.sessionRefreshTrigger.intValue, geckoDisplayKey, geckoDensityKey) {
                             if (viewModel.activeTab!!.errorState == null) {
                                 Box(
                                     modifier = Modifier

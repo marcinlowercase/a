@@ -12,6 +12,13 @@
 
 -keep class org.yaml.snakeyaml.** { *; }
 -keep class org.mozilla.gecko.util.DebugConfig** { *; }
+-keep class org.mozilla.gecko.GeckoAppShell {
+    private static java.lang.Float sDensity;
+    private static int sDensityDpi;
+    private static android.graphics.Rect sScreenSizeOverride;
+    public static void setScreenSizeOverride(android.graphics.Rect);
+    public static void setDisplayId(int);
+}
 
 # Preserve ML Kit Barcode Scanning & Common Component Registrars
 -keep class com.google.mlkit.** { *; }
