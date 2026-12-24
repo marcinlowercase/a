@@ -792,4 +792,44 @@
       }
     } catch (_) {}
   });
+
+  function matchBrowserShortcut(e) {
+    if (e.metaKey || e.repeat) return null;
+    var key = (e.key || "").toLowerCase();
+    var code = e.code || "";
+    var ctrl = e.ctrlKey;
+    var shift = e.shiftKey;
+    var alt = e.altKey;
+
+    if (key === "escape" && !ctrl && shift && !alt) return "GO_HOME";
+    if ((key === "c" || code === "KeyC") && ctrl && shift && !alt) return "COPY_URL";
+    if ((key === "l" || code === "KeyL") && ctrl && !shift && !alt) return "FOCUS_OR_EDIT_URL";
+    if ((key === "r" || code === "KeyR") && ctrl && !shift && !alt) return "REFRESH_TAB";
+    if ((key === "t" || code === "KeyT") && ctrl && shift && !alt) return "REOPEN_CLOSED_TAB";
+    if ((key === "t" || code === "KeyT") && ctrl && !shift && !alt) return "NEW_TAB";
+    if ((key === "w" || code === "KeyW") && ctrl && !shift && !alt) return "CLOSE_TAB";
+    if ((key === "h" || code === "KeyH") && !ctrl && !shift && alt) return "GO_BACK";
+    if ((key === "l" || code === "KeyL") && !ctrl && !shift && alt) return "GO_FORWARD";
+    if ((key === "j" || code === "KeyJ") && !ctrl && !shift && alt) return "NEXT_TAB";
+    if ((key === "k" || code === "KeyK") && !ctrl && !shift && alt) return "PREVIOUS_TAB";
+    if ((key === "j" || code === "KeyJ") && ctrl && !shift && alt) return "NEXT_PROFILE";
+    if ((key === "k" || code === "KeyK") && ctrl && !shift && alt) return "PREVIOUS_PROFILE";
+    if ((key === "j" || code === "KeyJ") && ctrl && !shift && !alt) return "OPEN_DOWNLOADS";
+    if ((key === "f" || code === "KeyF") && ctrl && !shift && !alt) return "OPEN_FIND_IN_PAGE";
+    return null;
+  }
+
+  window.addEventListener("keydown", function (e) {
+    try {
+      var shortcut = matchBrowserShortcut(e);
+      if (!shortcut) return;
+      // defer so capture, target, and bubble handlers including page window listeners run first
+      setTimeout(function () {
+        send("shortcutCheck", {
+          shortcut: shortcut,
+          handled: Boolean(e.defaultPrevented)
+        }).catch(function () {});
+      }, 0);
+    } catch (_) {}
+  }, true);
 })();

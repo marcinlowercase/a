@@ -2393,6 +2393,7 @@ class GeckoManager(private val context: Context) {
         onScrollChangedFun: (Long) -> Unit = {},
         onVisualChangeFun: (tabId: Long, topBgHex: String?, bottomBgHex: String?) -> Unit = { _, _, _ -> },
         onVideoAspectRatioFun: (width: Int, height: Int) -> Unit = { _, _ -> },
+        onShortcutCheckFun: (tabId: Long, shortcutName: String, handled: Boolean) -> Unit = { _, _, _ -> },
         delegateOwner: Any? = null
     ) {
         val eventTabId = tab.value.id
@@ -2464,6 +2465,22 @@ class GeckoManager(private val context: Context) {
                                 }
                                 if (w > 0 && h > 0) {
                                     onVideoAspectRatioFun(w, h)
+                                }
+                                return GeckoResult.fromValue("OK")
+                            }
+                            "shortcutCheck" -> {
+                                val shortcutName = when (message) {
+                                    is JSONObject -> message.optString("shortcut", "")
+                                    is Map<*, *> -> message["shortcut"] as? String ?: ""
+                                    else -> ""
+                                }
+                                val handled = when (message) {
+                                    is JSONObject -> message.optBoolean("handled", false)
+                                    is Map<*, *> -> (message["handled"] as? Boolean) ?: false
+                                    else -> false
+                                }
+                                if (shortcutName.isNotBlank()) {
+                                    onShortcutCheckFun(eventTabId, shortcutName, handled)
                                 }
                                 return GeckoResult.fromValue("OK")
                             }

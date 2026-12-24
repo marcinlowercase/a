@@ -4028,6 +4028,17 @@ fun BrowserScreen(
                         mainActivity.updateVideoAspectRatio(w, h)
                     }
                 },
+                onShortcutCheckFun = { eventTabId, shortcutName, handled ->
+                    if (eventTabId == viewModel.activeTab?.id) {
+                        mainActivity.runOnUiThread {
+                            viewModel.keyboardShortcutManager.onWebsiteShortcutResult(
+                                shortcutName = shortcutName,
+                                handled = handled,
+                                viewModel = viewModel
+                            )
+                        }
+                    }
+                },
                 delegateOwner = mainActivity
             )
             }

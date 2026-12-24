@@ -3,6 +3,8 @@ package marcinlowercase.a.core.manager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -45,6 +47,15 @@ class KeyboardShortcutManager(private val context: Context) {
     private var lastShiftEventKeyCode = -1
     private var lastShiftEventTimeMs = -1L
     private var lastShiftEventDownTimeMs = -1L
+
+    private var lastShortcutEventAction = -1
+    private var lastShortcutEventKeyCode = -1
+    private var lastShortcutEventTimeMs = -1L
+    private var lastShortcutEventDownTimeMs = -1L
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val forwardedShortcutKeyCodes = mutableSetOf<Int>()
+    private val pendingWebsiteShortcuts = mutableMapOf<BrowserShortcut, Runnable>()
 
     enum class MouseTouchResult {
         PASS_THROUGH,
@@ -241,99 +252,87 @@ class KeyboardShortcutManager(private val context: Context) {
         _isPendingNewTab.value = false
     }
 
-    fun handlePreImeKeyEvent(event: KeyEvent, viewModel: BrowserViewModel): Boolean {
-        val isShiftKey = event.keyCode == KeyEvent.KEYCODE_SHIFT_LEFT ||
-                event.keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT
-        if (isShiftKey) {
-            return handleShiftKeyEvent(event, viewModel)
+    private fun isDuplicateShortcutEvent(event: KeyEvent): Boolean {
+        if (event.action == lastShortcutEventAction &&
+            event.keyCode == lastShortcutEventKeyCode &&
+            event.eventTime == lastShortcutEventTimeMs &&
+            event.downTime == lastShortcutEventDownTimeMs
+        ) {
+            return true
         }
-        if (event.action == KeyEvent.ACTION_DOWN) {
-            cancelShiftTap()
-        }
+        lastShortcutEventAction = event.action
+        lastShortcutEventKeyCode = event.keyCode
+        lastShortcutEventTimeMs = event.eventTime
+        lastShortcutEventDownTimeMs = event.downTime
         return false
     }
 
-    private fun handleShiftKeyEvent(event: KeyEvent, viewModel: BrowserViewModel): Boolean {
-        // deduplicate events already observed pre-ime before reaching activity dispatch
-        if (event.action == lastShiftEventAction &&
-            event.keyCode == lastShiftEventKeyCode &&
-            event.eventTime == lastShiftEventTimeMs &&
-            event.downTime == lastShiftEventDownTimeMs
+    private fun isNativeTextFieldFocused(viewModel: BrowserViewModel): Boolean {
+        val uiState = viewModel.uiState.value
+        return uiState.isFocusOnTextField ||
+                viewModel.isFocusOnPromptTextField.value ||
+                viewModel.landscapeInputSession.value != null
+    }
+
+    private fun shouldCheckWebsiteFirst(
+        shortcut: BrowserShortcut,
+        viewModel: BrowserViewModel
+    ): Boolean {
+        if (shortcut == BrowserShortcut.DISMISS_URL_BAR ||
+            shortcut == BrowserShortcut.OPEN_URL_IN_NEW_TAB ||
+            shortcut == BrowserShortcut.SHOW_BOTTOM_PANEL
         ) {
             return false
         }
-        lastShiftEventAction = event.action
-        lastShiftEventKeyCode = event.keyCode
-        lastShiftEventTimeMs = event.eventTime
-        lastShiftEventDownTimeMs = event.downTime
-
         val uiState = viewModel.uiState.value
-        val isCtrl = event.isCtrlPressed
-        val isAlt = event.isAltPressed
-        val isMeta = event.isMetaPressed
-
-        if (!isCtrl && !isAlt && !isMeta) {
-            when (event.action) {
-                KeyEvent.ACTION_DOWN -> {
-                    if (event.repeatCount == 0) {
-                        shiftDownPendingTap = true
-                        shiftDownTimeMs = event.eventTime
-                    } else {
-                        cancelShiftTap()
-                    }
-                }
-
-                KeyEvent.ACTION_UP -> {
-                    val isQuickTap = shiftDownPendingTap &&
-                            (event.eventTime - shiftDownTimeMs) <= 300L
-                    shiftDownPendingTap = false
-                    if (isQuickTap) {
-                        val now = event.eventTime
-                        if (lastCleanShiftTapMs != 0L && (now - lastCleanShiftTapMs) <= 400L) {
-                            lastCleanShiftTapMs = 0L
-                            if (!viewModel.isStandaloneMode.value &&
-                                uiState.appState == AppState.REGULAR &&
-                                !uiState.isBottomPanelVisible
-                            ) {
-                                executeShortcut(
-                                    BrowserShortcut.SHOW_BOTTOM_PANEL,
-                                    viewModel,
-                                    anchorToCursor = true
-                                )
-                            }
-                        } else {
-                            lastCleanShiftTapMs = now
-                        }
-                    } else {
-                        lastCleanShiftTapMs = 0L
-                    }
-                }
-            }
-        } else {
-            cancelShiftTap()
+        if (isNativeTextFieldFocused(viewModel) ||
+            uiState.isBottomPanelVisible ||
+            uiState.isOtherPanelVisible ||
+            uiState.appState != AppState.REGULAR
+        ) {
+            return false
         }
-        return false
+        val tab = viewModel.activeTab ?: return false
+        if (tab.errorState != null) return false
+        val url = tab.currentURL
+        if (url.isBlank() || url == "about:blank") return false
+        if (url.substringBefore('?').substringBefore('#').endsWith(".pdf", ignoreCase = true)) return false
+        val session = viewModel.geckoManager.peekSession(tab.id) ?: return false
+        return session.isOpen && !viewModel.geckoManager.isSessionDead(session)
     }
 
-    fun handleKeyEvent(event: KeyEvent, viewModel: BrowserViewModel): Boolean {
+    private fun scheduleWebsiteFirstShortcut(shortcut: BrowserShortcut, viewModel: BrowserViewModel) {
+        pendingWebsiteShortcuts.remove(shortcut)?.let { mainHandler.removeCallbacks(it) }
+        val fallback = Runnable {
+            pendingWebsiteShortcuts.remove(shortcut)
+            executeShortcut(shortcut, viewModel)
+        }
+        pendingWebsiteShortcuts[shortcut] = fallback
+        // fallback if page content script cannot respond (e.g. restricted page)
+        mainHandler.postDelayed(fallback, 120L)
+    }
+
+    fun onWebsiteShortcutResult(shortcutName: String, handled: Boolean, viewModel: BrowserViewModel) {
+        val shortcut = try {
+            BrowserShortcut.valueOf(shortcutName)
+        } catch (_: Exception) {
+            return
+        }
+        val pending = pendingWebsiteShortcuts.remove(shortcut) ?: return
+        mainHandler.removeCallbacks(pending)
+        if (!handled) {
+            executeShortcut(shortcut, viewModel)
+        }
+    }
+
+    private fun resolveShortcut(event: KeyEvent, viewModel: BrowserViewModel): BrowserShortcut? {
         val uiState = viewModel.uiState.value
         val isCtrl = event.isCtrlPressed
         val isShift = event.isShiftPressed
         val isAlt = event.isAltPressed
         val isMeta = event.isMetaPressed
 
-        val isShiftKey = event.keyCode == KeyEvent.KEYCODE_SHIFT_LEFT ||
-                event.keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT
-        if (isShiftKey) {
-            return handleShiftKeyEvent(event, viewModel)
-        }
-
-        // any non-shift key down cancels an in-progress shift tap or double-shift sequence
-        if (event.action == KeyEvent.ACTION_DOWN) {
-            cancelShiftTap()
-        }
-
-        val shortcut = when {
+        return when {
             // shift + esc sends the browser to home screen in the background
             event.keyCode == KeyEvent.KEYCODE_ESCAPE &&
                     !isCtrl && isShift && !isAlt && !isMeta -> {
@@ -342,7 +341,7 @@ class KeyboardShortcutManager(private val context: Context) {
 
             // esc only applies while url bar, icon field, or landscape overlay is focused
             event.keyCode == KeyEvent.KEYCODE_ESCAPE &&
-                    !isCtrl && !isShift && !isAlt && !isMeta &&
+                    !isCtrl && !isShift && !isMeta && !isAlt &&
                     (uiState.isFocusOnUrlTextField || uiState.isFocusOnIconUrlTextField || viewModel.landscapeInputSession.value != null) -> {
                 BrowserShortcut.DISMISS_URL_BAR
             }
@@ -464,7 +463,149 @@ class KeyboardShortcutManager(private val context: Context) {
             }
 
             else -> null
-        } ?: return false
+        }
+    }
+
+    fun handlePreImeKeyEvent(event: KeyEvent, viewModel: BrowserViewModel): Boolean {
+        val isShiftKey = event.keyCode == KeyEvent.KEYCODE_SHIFT_LEFT ||
+                event.keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT
+        if (isShiftKey) {
+            return handleShiftKeyEvent(event, viewModel)
+        }
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            cancelShiftTap()
+        }
+        if (event.action == KeyEvent.ACTION_UP && forwardedShortcutKeyCodes.remove(event.keyCode)) {
+            val session = viewModel.activeTab?.let { viewModel.geckoManager.peekSession(it.id) }
+            if (session != null && session.isOpen && !viewModel.geckoManager.isSessionDead(session)) {
+                session.textInput.onKeyUp(event.keyCode, event)
+            }
+            return true
+        }
+        val shortcut = resolveShortcut(event, viewModel) ?: return false
+        if (shouldCheckWebsiteFirst(shortcut, viewModel)) {
+            if (isDuplicateShortcutEvent(event)) return true
+            val session = viewModel.activeTab?.let { viewModel.geckoManager.peekSession(it.id) }
+                ?: return false
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                if (event.repeatCount == 0) {
+                    forwardedShortcutKeyCodes.add(event.keyCode)
+                    scheduleWebsiteFirstShortcut(shortcut, viewModel)
+                    // bypass ime so website always sees the shortcut before browser decides
+                    session.textInput.onKeyDown(event.keyCode, event)
+                    return true
+                }
+                if (forwardedShortcutKeyCodes.contains(event.keyCode)) {
+                    session.textInput.onKeyDown(event.keyCode, event)
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun handleShiftKeyEvent(event: KeyEvent, viewModel: BrowserViewModel): Boolean {
+        // deduplicate events already observed pre-ime before reaching activity dispatch
+        if (event.action == lastShiftEventAction &&
+            event.keyCode == lastShiftEventKeyCode &&
+            event.eventTime == lastShiftEventTimeMs &&
+            event.downTime == lastShiftEventDownTimeMs
+        ) {
+            return false
+        }
+        lastShiftEventAction = event.action
+        lastShiftEventKeyCode = event.keyCode
+        lastShiftEventTimeMs = event.eventTime
+        lastShiftEventDownTimeMs = event.downTime
+
+        val uiState = viewModel.uiState.value
+        val isCtrl = event.isCtrlPressed
+        val isAlt = event.isAltPressed
+        val isMeta = event.isMetaPressed
+
+        if (!isCtrl && !isAlt && !isMeta) {
+            when (event.action) {
+                KeyEvent.ACTION_DOWN -> {
+                    if (event.repeatCount == 0) {
+                        shiftDownPendingTap = true
+                        shiftDownTimeMs = event.eventTime
+                    } else {
+                        cancelShiftTap()
+                    }
+                }
+
+                KeyEvent.ACTION_UP -> {
+                    val isQuickTap = shiftDownPendingTap &&
+                            (event.eventTime - shiftDownTimeMs) <= 300L
+                    shiftDownPendingTap = false
+                    if (isQuickTap) {
+                        val now = event.eventTime
+                        if (lastCleanShiftTapMs != 0L && (now - lastCleanShiftTapMs) <= 400L) {
+                            lastCleanShiftTapMs = 0L
+                            if (!viewModel.isStandaloneMode.value &&
+                                uiState.appState == AppState.REGULAR &&
+                                !uiState.isBottomPanelVisible
+                            ) {
+                                executeShortcut(
+                                    BrowserShortcut.SHOW_BOTTOM_PANEL,
+                                    viewModel,
+                                    anchorToCursor = true
+                                )
+                            }
+                        } else {
+                            lastCleanShiftTapMs = now
+                        }
+                    } else {
+                        lastCleanShiftTapMs = 0L
+                    }
+                }
+            }
+        } else {
+            cancelShiftTap()
+        }
+        return false
+    }
+
+    fun handleKeyEvent(event: KeyEvent, viewModel: BrowserViewModel): Boolean {
+        val isShiftKey = event.keyCode == KeyEvent.KEYCODE_SHIFT_LEFT ||
+                event.keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT
+        if (isShiftKey) {
+            return handleShiftKeyEvent(event, viewModel)
+        }
+
+        // any non-shift key down cancels an in-progress shift tap or double-shift sequence
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            cancelShiftTap()
+        }
+
+        if (event.action == KeyEvent.ACTION_UP && forwardedShortcutKeyCodes.remove(event.keyCode)) {
+            val session = viewModel.activeTab?.let { viewModel.geckoManager.peekSession(it.id) }
+            if (session != null && session.isOpen && !viewModel.geckoManager.isSessionDead(session)) {
+                session.textInput.onKeyUp(event.keyCode, event)
+            }
+            return true
+        }
+
+        val shortcut = resolveShortcut(event, viewModel) ?: return false
+
+        if (shouldCheckWebsiteFirst(shortcut, viewModel)) {
+            if (isDuplicateShortcutEvent(event)) return true
+            val session = viewModel.activeTab?.let { viewModel.geckoManager.peekSession(it.id) }
+                ?: return false
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                if (event.repeatCount == 0) {
+                    forwardedShortcutKeyCodes.add(event.keyCode)
+                    scheduleWebsiteFirstShortcut(shortcut, viewModel)
+                    session.textInput.onKeyDown(event.keyCode, event)
+                    return true
+                }
+                if (forwardedShortcutKeyCodes.contains(event.keyCode)) {
+                    session.textInput.onKeyDown(event.keyCode, event)
+                    return true
+                }
+            }
+            return true
+        }
 
         // trigger action once on key down, consume repeats and key up
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
