@@ -319,9 +319,14 @@ fun resolveWindowMode(activity: Activity?): WindowMode {
     return WindowMode.SPLIT
 }
 
-fun computeLayoutMode(windowWidthDp: Int, windowHeightDp: Int): LayoutMode {
+fun computeLayoutMode(
+    windowWidthDp: Int,
+    windowHeightDp: Int,
+    isExternalDisplay: Boolean = false
+): LayoutMode {
     return when {
-        windowWidthDp >= 1024 && windowHeightDp >= 600 -> LayoutMode.FLOATING
+        isExternalDisplay && windowWidthDp >= 1024 && windowHeightDp >= 600 -> LayoutMode.FLOATING
+        !isExternalDisplay && windowWidthDp >= 1180 && windowHeightDp >= 600 -> LayoutMode.FLOATING
         windowWidthDp >= 600 -> LayoutMode.DOUBLE
         else -> LayoutMode.SINGLE
     }

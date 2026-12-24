@@ -3457,7 +3457,11 @@ fun BrowserScreen(
         val hasPhysicalKeyboard = remember(configuration) {
             hasPhysicalKeyboardConnected(context)
         }
-        val targetLayoutMode = computeLayoutMode(rawWinWidthDp, stableWindowHeightDp)
+        val targetLayoutMode = computeLayoutMode(
+            windowWidthDp = rawWinWidthDp,
+            windowHeightDp = stableWindowHeightDp,
+            isExternalDisplay = liveIsExternalDisplay
+        )
         val targetUseFullscreenInput = shouldUseFullscreenTextInput(stableWindowHeightDp, hasPhysicalKeyboard)
         LaunchedEffect(targetLayoutMode, targetUseFullscreenInput, uiState.value.isOnFullscreenVideo) {
             val resolvedLayoutMode = if (uiState.value.isOnFullscreenVideo) {
