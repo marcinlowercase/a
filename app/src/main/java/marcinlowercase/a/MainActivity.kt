@@ -4188,7 +4188,6 @@ fun BrowserScreen(
 
         DisposableEffect(lifecycleOwner) {
             var resumeWakeJob: Job? = null
-            var wasStopped = false
             val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
                 when (event) {
                     androidx.lifecycle.Lifecycle.Event.ON_START -> {
@@ -4200,8 +4199,6 @@ fun BrowserScreen(
 
                     androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
                         isAppInForeground = true
-                        val returnedFromStop = wasStopped
-                        wasStopped = false
                         registerDomainPermissionCallbacks()
 
                         val returningFromDismissedPip = mainActivity.wasPipDismissed
@@ -4301,13 +4298,12 @@ fun BrowserScreen(
                                 safeGeckoView.reattachKeyboard()
                             }
 
-                            if (returnedFromStop) {
-                                safeGeckoView?.wakeCompositor(preserveExternalFocus = true)
-                                    ?: currentGeckoView?.let { gv ->
-                                        gv.requestLayout()
-                                        gv.invalidate()
-                                    }
-                            }
+                            // wake compositor on every resume including pause-only overlays and focus switches
+                            safeGeckoView?.wakeCompositor(preserveExternalFocus = true)
+                                ?: currentGeckoView?.let { gv ->
+                                    gv.requestLayout()
+                                    gv.invalidate()
+                                }
                             sampleTrigger++
                         }
                     }
@@ -4315,12 +4311,13 @@ fun BrowserScreen(
                     androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> {
                         resumeWakeJob?.cancel()
                         resumeWakeJob = null
+                        (geckoViewRef.value as? SafeGeckoView)?.cancelPendingWakes()
                     }
 
                     androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
                         resumeWakeJob?.cancel()
                         resumeWakeJob = null
-                        wasStopped = true
+                        (geckoViewRef.value as? SafeGeckoView)?.cancelPendingWakes()
                         if (mainActivity.isReclaimingPipTab || mainActivity.isClosingIsolatedPipWindow || mainActivity.isMergingIntoOtherInstance) return@LifecycleEventObserver
                         isAppInForeground = false
                         val allowBackground = settingsState.value.isEnabledBackgroundPlayback
