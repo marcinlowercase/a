@@ -3949,7 +3949,6 @@ fun BrowserScreen(
         var isBrowserVisible by remember { mutableStateOf(true) }
 
         val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-        val isNewAndroid = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
 
         val currentActiveSession by rememberUpdatedState(activeSession)
 
@@ -3960,6 +3959,9 @@ fun BrowserScreen(
                 when (event) {
                     androidx.lifecycle.Lifecycle.Event.ON_START -> {
                         isAppInForeground = true
+                        if (!viewModel.geckoManager.isSessionDead(currentActiveSession) && currentActiveSession.isOpen) {
+                            currentActiveSession.setActive(true)
+                        }
                     }
 
                     androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
@@ -4151,9 +4153,6 @@ fun BrowserScreen(
                                 currentActiveSession.setActive(true)
                             } else {
                                 currentActiveSession.setActive(false)
-                                if (isNewAndroid) {
-                                    isBrowserVisible = false
-                                }
                             }
 
                             if (!closedPipManually && allowBackground) {
@@ -4833,6 +4832,22 @@ fun BrowserScreen(
                                                             }
                                                             geckoViewRef.value = geckoView
                                                             mainActivity.activeGeckoView = geckoView
+                                                        },
+                                                        onRelease = { geckoView ->
+                                                            if (geckoViewRef.value === geckoView) {
+                                                                geckoViewRef.value = null
+                                                            }
+                                                            if (mainActivity.activeGeckoView === geckoView) {
+                                                                mainActivity.activeGeckoView = null
+                                                            }
+                                                            val releasedSession = geckoView.session
+                                                            val keepActive = releasedSession != null &&
+                                                                settingsState.value.isEnabledBackgroundPlayback &&
+                                                                viewModel.geckoManager.isSessionProtectedMedia(releasedSession)
+                                                            geckoView.releaseSession()
+                                                            if (keepActive && releasedSession.isOpen) {
+                                                                releasedSession.setActive(true)
+                                                            }
                                                         }
                                                     )
                                                 }

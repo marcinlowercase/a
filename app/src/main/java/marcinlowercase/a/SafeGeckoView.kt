@@ -25,6 +25,7 @@ class SafeGeckoView(context: Context) : GeckoView(context) {
     var shouldKeepSessionActive: (() -> Boolean)? = null
     var onImeAnimationStateChanged: ((Int) -> Unit)? = null
     private var activeImeAnimCount = 0
+    private var lastWindowVisibility = VISIBLE
     private lateinit var observedHolders: MutableSet<SurfaceHolder>
 
     init {
@@ -98,11 +99,23 @@ class SafeGeckoView(context: Context) : GeckoView(context) {
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
+        val wasHidden = lastWindowVisibility != VISIBLE
+        lastWindowVisibility = visibility
         super.onWindowVisibilityChanged(visibility)
         if (visibility != VISIBLE && shouldKeepSessionActive?.invoke() == true) {
             post {
                 if (shouldKeepSessionActive?.invoke() == true) {
                     session?.takeIf { it.isOpen }?.setActive(true)
+                }
+            }
+        } else if (visibility == VISIBLE && wasHidden) {
+            // re-activate session and wake TextureView compositor when returning from background
+            post {
+                if (!isAttachedToWindow) return@post
+                val liveSession = session
+                if (liveSession != null && liveSession.isOpen) {
+                    liveSession.setActive(true)
+                    wakeCompositor(preserveExternalFocus = true)
                 }
             }
         }
@@ -126,21 +139,26 @@ class SafeGeckoView(context: Context) : GeckoView(context) {
 
     fun wakeCompositor(preserveExternalFocus: Boolean = true) {
         post {
-            if (preserveExternalFocus) suppressFocusRequest = true
-            try {
-                val now = SystemClock.uptimeMillis()
-                val downEvent = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 0f, 0f, 0).apply {
-                    source = InputDevice.SOURCE_UNKNOWN
+            if (!isAttachedToWindow) return@post
+            if (width > 0 && height > 0) {
+                if (preserveExternalFocus) suppressFocusRequest = true
+                try {
+                    val cx = width * 0.5f
+                    val cy = height * 0.5f
+                    val now = SystemClock.uptimeMillis()
+                    val downEvent = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, cx, cy, 0).apply {
+                        source = InputDevice.SOURCE_UNKNOWN
+                    }
+                    val cancelEvent = MotionEvent.obtain(now, now + 10, MotionEvent.ACTION_CANCEL, cx, cy, 0).apply {
+                        source = InputDevice.SOURCE_UNKNOWN
+                    }
+                    dispatchTouchEvent(downEvent)
+                    dispatchTouchEvent(cancelEvent)
+                    downEvent.recycle()
+                    cancelEvent.recycle()
+                } finally {
+                    suppressFocusRequest = false
                 }
-                val cancelEvent = MotionEvent.obtain(now, now + 10, MotionEvent.ACTION_CANCEL, 0f, 0f, 0).apply {
-                    source = InputDevice.SOURCE_UNKNOWN
-                }
-                dispatchTouchEvent(downEvent)
-                dispatchTouchEvent(cancelEvent)
-                downEvent.recycle()
-                cancelEvent.recycle()
-            } finally {
-                suppressFocusRequest = false
             }
             requestLayout()
             invalidate()
