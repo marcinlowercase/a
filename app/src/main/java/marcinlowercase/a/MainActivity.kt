@@ -14,10 +14,13 @@ import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.drawable.Icon
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Log
@@ -66,6 +69,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -156,18 +160,24 @@ import marcinlowercase.a.core.enum_class.ActivePanel
 import marcinlowercase.a.core.enum_class.AppState
 import marcinlowercase.a.core.enum_class.BrowserShortcut
 import marcinlowercase.a.core.enum_class.DownloadStatus
+import marcinlowercase.a.core.enum_class.FloatingPanelAnchor
 import marcinlowercase.a.core.enum_class.GestureNavAction
+import marcinlowercase.a.core.enum_class.LayoutMode
 import marcinlowercase.a.core.enum_class.MediaControlMode
 import marcinlowercase.a.core.enum_class.MediaControlOption
 import marcinlowercase.a.core.enum_class.PipAction
 import marcinlowercase.a.core.enum_class.RevealState
 import marcinlowercase.a.core.enum_class.SharpMode
 import marcinlowercase.a.core.enum_class.WindowMode
+import marcinlowercase.a.core.function.computeLayoutMode
 import marcinlowercase.a.core.function.createNotificationChannel
 import marcinlowercase.a.core.function.extractEdgeColorsFromBitmap
-import marcinlowercase.a.core.function.isBubbleMode
+import marcinlowercase.a.core.function.getCurrentDisplayId
+import marcinlowercase.a.core.function.hasPhysicalKeyboardConnected
 import marcinlowercase.a.core.function.parseHexColorOrNull
 import marcinlowercase.a.core.function.rememberAnchoredDraggableState
+import marcinlowercase.a.core.function.resolveWindowMode
+import marcinlowercase.a.core.function.shouldUseFullscreenTextInput
 import marcinlowercase.a.core.function.toDomain
 import marcinlowercase.a.core.function.webViewLoad
 import marcinlowercase.a.core.manager.DriveSyncManager
@@ -1462,13 +1472,14 @@ fun BrowserScreen(
     }
 
     val uiState = viewModel.uiState.collectAsState()
+    val configuration = LocalConfiguration.current
     val isInPipOrVideoFullscreen = isPipMode ||
         mainActivity.isInPictureInPictureMode ||
         mainActivity.isEnteringPip ||
         mainActivity.isCurrentlyFullscreen ||
         uiState.value.isOnFullscreenVideo
     val isFirstModeLoad = !isInPipOrVideoFullscreen &&
-        settings.isFirstLoadForMode(uiState.value.windowMode)
+        settings.isFirstLoadFor(uiState.value.currentDisplayId, uiState.value.windowMode)
 
     viewModel.initializeTabs(initialIntentUrl)
     if (mainActivity.isReclaimingPipTab || mainActivity.isClosingIsolatedPipWindow || mainActivity.isMergingIntoOtherInstance || viewModel.activeTab == null) {
@@ -1528,9 +1539,15 @@ fun BrowserScreen(
         viewModel.syncActiveSharpModeForProvider(providerSharpMode.ordinal)
     }
 
+    val isDoubleLayout = uiState.value.layoutMode == LayoutMode.DOUBLE && !uiState.value.isOnFullscreenVideo
+    val isFloatingLayout = uiState.value.layoutMode == LayoutMode.FLOATING && !uiState.value.isOnFullscreenVideo
+    val isCompactPhoneLandscape = uiState.value.isLandscape &&
+        uiState.value.layoutMode == LayoutMode.DOUBLE &&
+        (viewModel.windowSizeDp.value.height.takeIf { it > 0 } ?: configuration.screenHeightDp) < 520
+
     val hasSharpTopCorners = sharpMode != SharpMode.ROUND
     val hasSharpBottomCorners =
-        sharpMode == SharpMode.SHARP || (sharpMode == SharpMode.SEMI_SHARP && uiState.value.isLandscape)
+        sharpMode == SharpMode.SHARP || (sharpMode == SharpMode.SEMI_SHARP && isCompactPhoneLandscape)
 
     val animatedTopCornerRadius by animateDpAsState(
         targetValue = if (isPipMode || hasSharpTopCorners) 0.dp else settings.cornerRadiusForLayer(0).dp,
@@ -1564,9 +1581,9 @@ fun BrowserScreen(
         spring(visibilityThreshold = Dp.VisibilityThreshold)
     }
     val isEffectivelyFullscreen = when (uiState.value.windowMode) {
-        WindowMode.FLOAT -> true
+        WindowMode.FLOAT -> !uiState.value.isExternalDisplay
         WindowMode.SPLIT -> false
-        WindowMode.FULLSCREEN -> settings.isFullscreenMode || uiState.value.isLandscape
+        WindowMode.FULLSCREEN -> settings.isFullscreenMode || isCompactPhoneLandscape
     } || uiState.value.isOnFullscreenVideo
 
     // top padding
@@ -1895,7 +1912,7 @@ fun BrowserScreen(
     val targetTopBarColor = when {
         viewModel.landscapeInputSession.value != null -> MaterialTheme.colorScheme.surfaceContainer
         uiState.value.isSettingCornerRadius -> viewModel.backgroundColor.value
-        isKeyboardVisible && uiState.value.isLandscape && !uiState.value.isOnFullscreenVideo -> MaterialTheme.colorScheme.surfaceContainer
+        isKeyboardVisible && uiState.value.useFullscreenTextInput -> MaterialTheme.colorScheme.surfaceContainer
         !settings.isEnabledImmersiveWebview -> Color.Black
         uiState.value.isOnFullscreenVideo -> Color.Black
         uiState.value.appState == AppState.BUILD && !uiState.value.isBuildPreview -> Color.Black
@@ -1907,13 +1924,13 @@ fun BrowserScreen(
     val targetBottomBarColor = when {
         viewModel.landscapeInputSession.value != null -> MaterialTheme.colorScheme.surfaceContainer
         uiState.value.isSettingCornerRadius -> viewModel.backgroundColor.value
-        isKeyboardVisible && uiState.value.isLandscape && !uiState.value.isOnFullscreenVideo -> MaterialTheme.colorScheme.surfaceContainer
+        isKeyboardVisible && uiState.value.useFullscreenTextInput -> MaterialTheme.colorScheme.surfaceContainer
         !settings.isEnabledImmersiveWebview -> Color.Black
         uiState.value.isOnFullscreenVideo -> Color.Black
         uiState.value.appState == AppState.BUILD && !uiState.value.isBuildPreview -> Color.Black
         viewModel.activeTab?.errorState != null -> Color.Black
         viewModel.activeTab?.currentURL.isNullOrBlank() || viewModel.activeTab?.currentURL == "about:blank" -> Color.Black
-        uiState.value.isLandscape -> targetTopBarColor
+        isDoubleLayout -> targetTopBarColor
         else -> viewModel.sampledBottomBarColor.value
     }
 
@@ -2011,7 +2028,11 @@ fun BrowserScreen(
     val optionsPanelHeight = (settings.heightForLayer(2) + settings.padding * 2).dp
 
 
-    val appsPanelHeight = settings.maxContainerSizeForLayer(3, uiState.value.windowMode).dp
+    val appsPanelHeight = settings.maxContainerSizeForLayer(
+        3,
+        uiState.value.windowMode,
+        ignoreSplitClamp = isFloatingLayout || uiState.value.isExternalDisplay
+    ).dp
 
     val totalRevealHeight = optionsPanelHeight + settings.padding.dp + appsPanelHeight
     LaunchedEffect(optionsPanelHeight, appsPanelHeight, totalRevealHeight, density) {
@@ -2077,12 +2098,12 @@ fun BrowserScreen(
 
     LaunchedEffect(
         draggableState.settledValue,
-        uiState.value.isLandscape,
+        uiState.value.layoutMode,
         uiState.value.isOnFullscreenVideo
     ) {
         lastSettledState = draggableState.settledValue
 
-        if (uiState.value.isLandscape && !uiState.value.isOnFullscreenVideo) {
+        if (uiState.value.layoutMode == LayoutMode.DOUBLE && !uiState.value.isOnFullscreenVideo) {
             return@LaunchedEffect
         }
 
@@ -2166,12 +2187,12 @@ fun BrowserScreen(
         uiState.value.isAppsPanelVisible,
         uiState.value.isFocusOnUrlTextField,
         uiState.value.isFocusOnIconUrlTextField,
-        uiState.value.isLandscape,
+        uiState.value.layoutMode,
         uiState.value.isOnFullscreenVideo,
         draggableState.settledValue,
         draggableState.isAnimationRunning
     ) {
-        if (uiState.value.isLandscape && !uiState.value.isOnFullscreenVideo) {
+        if (uiState.value.layoutMode == LayoutMode.DOUBLE && !uiState.value.isOnFullscreenVideo) {
             return@LaunchedEffect
         }
 
@@ -2564,7 +2585,7 @@ fun BrowserScreen(
     //region Single Panel
 
 
-    val isLandscapeLayout = uiState.value.isLandscape && !uiState.value.isOnFullscreenVideo
+    val isLandscapeLayout = isDoubleLayout
     var activeMainPanel by remember { mutableStateOf<ActivePanel?>(null) }
     var activeBottomLeftPanel by remember { mutableStateOf<ActivePanel?>(null) }
     var activeOtherLandscapePanel by remember { mutableStateOf<ActivePanel?>(null) }
@@ -2959,6 +2980,7 @@ fun BrowserScreen(
             viewModel.requestedManualOrientation.value,
             uiState.value.isOnFullscreenVideo,
             activity.isInMultiWindowMode,
+            uiState.value.isExternalDisplay,
             isPipMode
         ) {
             if (activity.isInPictureInPictureMode || isPipMode || mainActivity.isEnteringPip) {
@@ -2967,7 +2989,7 @@ fun BrowserScreen(
             if (uiState.value.isOnFullscreenVideo || mainActivity.isCurrentlyFullscreen) {
                 return@LaunchedEffect
             }
-            val target = if (activity.isInMultiWindowMode) {
+            val target = if (activity.isInMultiWindowMode || uiState.value.isExternalDisplay) {
                 ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             } else {
                 viewModel.requestedManualOrientation.value ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -2978,8 +3000,8 @@ fun BrowserScreen(
         }
 
         val manualOrientationTarget = viewModel.requestedManualOrientation.value
-        DisposableEffect(manualOrientationTarget) {
-            if (manualOrientationTarget == null) {
+        DisposableEffect(manualOrientationTarget, uiState.value.isExternalDisplay) {
+            if (manualOrientationTarget == null || uiState.value.isExternalDisplay) {
                 return@DisposableEffect onDispose {}
             }
             val orientationListener = object : android.view.OrientationEventListener(context) {
@@ -3048,9 +3070,57 @@ fun BrowserScreen(
             label = "PiP Resize Blur Animation"
         )
 
+        val displayManager = remember(context) {
+            context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        }
+        var liveDisplayId by remember { mutableIntStateOf(getCurrentDisplayId(activity)) }
+        DisposableEffect(displayManager, activity) {
+            val listener = object : DisplayManager.DisplayListener {
+                override fun onDisplayAdded(displayId: Int) {
+                    liveDisplayId = getCurrentDisplayId(activity)
+                }
+
+                override fun onDisplayRemoved(displayId: Int) {
+                    liveDisplayId = getCurrentDisplayId(activity)
+                }
+
+                override fun onDisplayChanged(displayId: Int) {
+                    liveDisplayId = getCurrentDisplayId(activity)
+                }
+            }
+            displayManager?.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
+            onDispose {
+                displayManager?.unregisterDisplayListener(listener)
+            }
+        }
+        LaunchedEffect(configuration) {
+            val detectedId = getCurrentDisplayId(activity)
+            if (detectedId != liveDisplayId) {
+                liveDisplayId = detectedId
+            }
+        }
+        val liveIsExternalDisplay = liveDisplayId != android.view.Display.DEFAULT_DISPLAY
+        LaunchedEffect(liveDisplayId, liveIsExternalDisplay) {
+            viewModel.activeDisplayId.intValue = liveDisplayId
+            viewModel.syncActiveDisplayIdForProvider(liveDisplayId)
+            if (uiState.value.currentDisplayId != liveDisplayId ||
+                uiState.value.isExternalDisplay != liveIsExternalDisplay
+            ) {
+                viewModel.updateUI {
+                    it.copy(
+                        currentDisplayId = liveDisplayId,
+                        isExternalDisplay = liveIsExternalDisplay
+                    )
+                }
+            }
+        }
+
+        val liveWindowMode = resolveWindowMode(activity)
         LaunchedEffect(
             activity.isInMultiWindowMode,
-            isBubbleMode(activity),
+            liveWindowMode,
+            liveDisplayId,
+            viewModel.windowSizeDp.value,
             isPipMode,
             mainActivity.isEnteringPip,
             mainActivity.isCurrentlyFullscreen,
@@ -3062,9 +3132,12 @@ fun BrowserScreen(
                 mainActivity.isCurrentlyFullscreen ||
                 uiState.value.isOnFullscreenVideo
             ) {
+                val targetRadius = settings.cornerRadiusFor(liveDisplayId, WindowMode.FULLSCREEN)
                 if (uiState.value.windowMode != WindowMode.FULLSCREEN) {
                     viewModel.updateUI { it.copy(windowMode = WindowMode.FULLSCREEN) }
-                    viewModel.updateSettings { it.copy(currentCornerRadius = settings.hardwareCornerRadius) }
+                }
+                if (settings.currentCornerRadius != targetRadius) {
+                    viewModel.updateSettings { it.copy(currentCornerRadius = targetRadius) }
                 }
                 return@LaunchedEffect
             }
@@ -3080,20 +3153,13 @@ fun BrowserScreen(
             ) {
                 return@LaunchedEffect
             }
-            if (activity.isInMultiWindowMode) {
-                if (isBubbleMode(activity)) {
-                    // bubble mode
-                    viewModel.updateUI { it.copy(windowMode = WindowMode.FLOAT) }
-                    viewModel.updateSettings { it.copy(currentCornerRadius = settings.floatCornerRadius) }
-                } else {
-                    // split mode
-                    viewModel.updateUI { it.copy(windowMode = WindowMode.SPLIT) }
-                    viewModel.updateSettings { it.copy(currentCornerRadius = settings.splitCornerRadius) }
-                }
-            } else {
-                // regular mode
-                viewModel.updateUI { it.copy(windowMode = WindowMode.FULLSCREEN) }
-                viewModel.updateSettings { it.copy(currentCornerRadius = settings.hardwareCornerRadius) }
+            val resolvedMode = resolveWindowMode(activity)
+            val targetRadius = settings.cornerRadiusFor(liveDisplayId, resolvedMode)
+            if (uiState.value.windowMode != resolvedMode) {
+                viewModel.updateUI { it.copy(windowMode = resolvedMode) }
+            }
+            if (settings.currentCornerRadius != targetRadius) {
+                viewModel.updateSettings { it.copy(currentCornerRadius = targetRadius) }
             }
         }
 
@@ -3225,12 +3291,14 @@ fun BrowserScreen(
             uiState.value.isSettingsPanelVisible,
             uiState.value.isTabDataPanelVisible,
             uiState.value.isFindInPageVisible,
-            uiState.value.isLandscape
+            uiState.value.layoutMode
         ) {
             // if the user is currently typing in the url bar
             if (uiState.value.isFocusOnUrlTextField) {
                 val allowOptionsInLandscapeFind =
-                    uiState.value.isLandscape && !uiState.value.isOnFullscreenVideo && uiState.value.isFindInPageVisible
+                    uiState.value.layoutMode == LayoutMode.DOUBLE &&
+                        !uiState.value.isOnFullscreenVideo &&
+                        uiState.value.isFindInPageVisible
 
                 // check if any incompatible panel somehow managed to sneak open
                 val hasInvalidPanelOpen = uiState.value.isTabsPanelVisible ||
@@ -3282,14 +3350,48 @@ fun BrowserScreen(
                 insetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
             }
         }
-        val configuration = LocalConfiguration.current
         val isSystemLandscape =
             configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
 
         LaunchedEffect(isSystemLandscape, uiState.value.isOnFullscreenVideo) {
             val nextLandscape = isSystemLandscape || uiState.value.isOnFullscreenVideo
             viewModel.updateUI { it.copy(isLandscape = nextLandscape) }
-            if (!nextLandscape) {
+        }
+
+        var stableWindowHeightDp by remember { mutableIntStateOf(configuration.screenHeightDp) }
+        var lastMeasuredWidthDp by remember { mutableIntStateOf(configuration.screenWidthDp) }
+        val rawWinWidthDp = viewModel.windowSizeDp.value.width.takeIf { it > 0 } ?: configuration.screenWidthDp
+        val rawWinHeightDp = viewModel.windowSizeDp.value.height.takeIf { it > 0 } ?: configuration.screenHeightDp
+        LaunchedEffect(rawWinWidthDp, rawWinHeightDp, isKeyboardVisible) {
+            // keep window height stable while soft ime is open so input mode cannot flip mid-typing
+            if (!isKeyboardVisible || rawWinWidthDp != lastMeasuredWidthDp || rawWinHeightDp > stableWindowHeightDp) {
+                lastMeasuredWidthDp = rawWinWidthDp
+                stableWindowHeightDp = rawWinHeightDp
+            }
+        }
+        val hasPhysicalKeyboard = remember(configuration) {
+            hasPhysicalKeyboardConnected(context)
+        }
+        val targetLayoutMode = computeLayoutMode(rawWinWidthDp, stableWindowHeightDp)
+        val targetUseFullscreenInput = shouldUseFullscreenTextInput(stableWindowHeightDp, hasPhysicalKeyboard)
+        LaunchedEffect(targetLayoutMode, targetUseFullscreenInput, uiState.value.isOnFullscreenVideo) {
+            val resolvedLayoutMode = if (uiState.value.isOnFullscreenVideo) {
+                uiState.value.layoutMode
+            } else {
+                targetLayoutMode
+            }
+            val resolvedUseFullscreenInput = !uiState.value.isOnFullscreenVideo && targetUseFullscreenInput
+            if (uiState.value.layoutMode != resolvedLayoutMode ||
+                uiState.value.useFullscreenTextInput != resolvedUseFullscreenInput
+            ) {
+                viewModel.updateUI {
+                    it.copy(
+                        layoutMode = resolvedLayoutMode,
+                        useFullscreenTextInput = resolvedUseFullscreenInput
+                    )
+                }
+            }
+            if (!resolvedUseFullscreenInput) {
                 viewModel.landscapeInputSession.value = null
             }
         }
@@ -3319,16 +3421,6 @@ fun BrowserScreen(
                 insetsController.isAppearanceLightNavigationBars = isLightBottomBar
                 insetsController.isAppearanceLightStatusBars = isLightTopBar
             }
-        }
-        LaunchedEffect(uiState.value.isSettingsPanelVisible) {
-            if (!uiState.value.isSettingsPanelVisible)
-                viewModel.updateSettings { current ->
-                    when (uiState.value.windowMode) {
-                        WindowMode.FULLSCREEN -> current.copy(isFirstAppLoad = false)
-                        WindowMode.SPLIT -> current.copy(isFirstSplitLoad = false)
-                        WindowMode.FLOAT -> current.copy(isFirstFloatLoad = false)
-                    }
-                }
         }
         LaunchedEffect(viewModel.inspectingAppId.longValue) {
             if (viewModel.inspectingAppId.longValue > 0L) viewModel.descriptionContent.value =
@@ -4455,6 +4547,15 @@ fun BrowserScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .onSizeChanged { size ->
+                    viewModel.windowSize.value = size
+                    with(density) {
+                        val wDp = size.width.toDp().value.roundToInt()
+                        val hDp = size.height.toDp().value.roundToInt()
+                        viewModel.windowSizeDp.value = IntSize(wDp, hDp)
+                        viewModel.geckoManager.activeWindowWidthDp = wDp.toDouble()
+                    }
+                }
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 Box(
@@ -5144,147 +5245,287 @@ fun BrowserScreen(
                                 errorState = targetState // Safe, no !! needed
                             )
                         }
-                        BottomPanel(
-                            modifier = Modifier
-                                .padding(
-                                    PaddingValues(
-                                        start = floatingPanelStartPadding,
-                                        end = floatingPanelEndPadding,
-                                        bottom = 0.dp,
-                                        top = 0.dp
-                                    )
-                                )
-                                .windowInsetsPadding(WindowInsets.ime)
-                                .align(Alignment.BottomCenter),
-
-                            geckoViewRef = geckoViewRef,
-                            floatingPanelBottomPadding = floatingPanelBottomPadding,
-                            floatingPanelStartPadding = floatingPanelStartPadding,
-                            floatingPanelEndPadding = floatingPanelEndPadding,
-                            draggableState = draggableState,
-                            flingBehavior = flingBehavior,
-
-                            onDownload = { url ->
-                                // Simple generic download for images found via context menu
-                                confirmationPopup(
-                                    message = R.string.confirm_download_file_on,
-                                    url = url,
-                                    onConfirm = {
-                                        startDownload(
-                                            url,
-                                            activeSession.settings.userAgentOverride ?: "",
-                                            null,
-                                            null,
-                                            null,
+                        val renderBottomPanel: @Composable (Modifier, Dp, Dp?, FloatingPanelAnchor) -> Unit =
+                            { panelModifier, bottomPad, maxHeightDp, anchor ->
+                                BottomPanel(
+                                    modifier = panelModifier,
+                                    geckoViewRef = geckoViewRef,
+                                    floatingPanelBottomPadding = bottomPad,
+                                    floatingPanelStartPadding = floatingPanelStartPadding,
+                                    floatingPanelEndPadding = floatingPanelEndPadding,
+                                    isFloatingLayout = isFloatingLayout,
+                                    floatingMaxHeightDp = maxHeightDp,
+                                    floatingAnchor = anchor,
+                                    draggableState = draggableState,
+                                    flingBehavior = flingBehavior,
+                                    onDownload = { url ->
+                                        // simple generic download for images found via context menu
+                                        confirmationPopup(
+                                            message = R.string.confirm_download_file_on,
+                                            url = url,
+                                            onConfirm = {
+                                                startDownload(
+                                                    url,
+                                                    activeSession.settings.userAgentOverride ?: "",
+                                                    null,
+                                                    null,
+                                                    null,
+                                                )
+                                            },
+                                            onCancel = {}
                                         )
                                     },
-                                    onCancel = {
-                                    }
-                                )
-
-
-                            },
-                            textFieldState = textFieldState,
-                            onCloseAllTabs = {
-                                confirmationPopup(
-                                    message = R.string.confirm_close_all_tab,
-                                    onConfirm = {
-                                        closeAllTabs()
+                                    textFieldState = textFieldState,
+                                    onCloseAllTabs = {
+                                        confirmationPopup(
+                                            message = R.string.confirm_close_all_tab,
+                                            onConfirm = { closeAllTabs() },
+                                            onCancel = {}
+                                        )
                                     },
-                                    onCancel = {}
+                                    onSuggestionClick = { suggestion ->
+                                        if (viewModel.keyboardShortcutManager.consumePendingNewTab()) {
+                                            viewModel.createNewTab(activeTabIndex + 1, suggestion.url)
+                                        } else {
+                                            val targetUrl = suggestion.url
+                                            viewModel.activeTab?.let { tab ->
+                                                val cachedIcon = tab.faviconCache[targetUrl] ?: ""
+                                                viewModel.updateTabById(tab.id) {
+                                                    it.copy(
+                                                        currentURL = targetUrl,
+                                                        currentFaviconUrl = cachedIcon,
+                                                        errorState = null
+                                                    )
+                                                }
+                                            }
+                                            textFieldState.setTextAndPlaceCursorAtEnd(targetUrl.toDomain())
+                                            viewModel.updateUI {
+                                                it.copy(
+                                                    isFocusOnUrlTextField = false,
+                                                    isUrlOverlayBoxVisible = true
+                                                )
+                                            }
+                                            val (liveSession, _) = resolveLiveActiveSession()
+                                            webViewLoad(liveSession, targetUrl, context)
+                                        }
+
+                                        focusManager.clearFocus()
+                                        keyboardController?.hide()
+                                    },
+                                    onRemoveSuggestion = { suggestionToRemove ->
+                                        confirmationPopup(
+                                            message = R.string.confirm_remove_suggestion,
+                                            onConfirm = {
+                                                viewModel.removeSuggestionFromHistory(suggestionToRemove)
+                                            },
+                                            onCancel = {}
+                                        )
+                                    },
+                                    activeSession = activeSession,
+                                    confirmationPopup = ::confirmationPopup,
+                                    urlBarFocusRequester = urlBarFocusRequester,
+                                    updateInspectingTab = { tab ->
+                                        if (tab.id != 0L) {
+                                            viewModel.updateUI { it.copy(inspectingTabId = tab.id) }
+                                        } else {
+                                            viewModel.updateUI { it.copy(isTabDataPanelVisible = false) }
+                                        }
+                                    },
+                                    isTabDataPanelVisible = uiState.value.isTabDataPanelVisible,
+                                    handleCloseInspectedTab = handleCloseInspectedTab,
+                                    handleClearInspectedTabData = handleClearInspectedTabData,
+                                    handlePermissionToggle = handlePermissionToggle,
+                                    onDownloadRowClicked = handleOpenFile,
+                                    onOpenFolderClicked = handleOpenDownloadsFolder,
+                                    navigateWebView = { navigateWebView() },
+                                    hapticFeedback = hapticFeedback,
+                                    setActiveNavAction = { viewModel.activeNavAction.value = it },
+                                    state = if (viewModel.jsDialogState.value != null) viewModel.jsDialogState.value!! else null,
+                                    onDismiss = { viewModel.jsDialogState.value = null },
+                                    permissionLauncher = permissionLauncher,
+                                    focusManager = focusManager,
+                                    keyboardController = keyboardController,
+                                    onNewUrl = { newUrl ->
+                                        val virtualUrl = marcinlowercase.a.core.server.LocalAppServer.toVirtualUrl(newUrl)
+                                        viewModel.activeTab?.let { tab ->
+                                            val cachedIcon = tab.faviconCache[virtualUrl] ?: ""
+                                            viewModel.updateTabById(tab.id) {
+                                                it.copy(
+                                                    currentURL = virtualUrl,
+                                                    currentFaviconUrl = cachedIcon,
+                                                    errorState = null
+                                                )
+                                            }
+                                        }
+                                        textFieldState.setTextAndPlaceCursorAtEnd(virtualUrl.toDomain())
+                                        val (liveSession, _) = resolveLiveActiveSession()
+                                        webViewLoad(liveSession, newUrl, context)
+                                    },
                                 )
-                            },
-                            onSuggestionClick = { suggestion ->
-                                if (viewModel.keyboardShortcutManager.consumePendingNewTab()) {
-                                    viewModel.createNewTab(activeTabIndex + 1, suggestion.url)
-                                } else {
-                                    val targetUrl = suggestion.url
-                                    viewModel.activeTab?.let { tab ->
-                                        val cachedIcon = tab.faviconCache[targetUrl] ?: ""
-                                        viewModel.updateTabById(tab.id) {
-                                            it.copy(
-                                                currentURL = targetUrl,
-                                                currentFaviconUrl = cachedIcon,
-                                                errorState = null
-                                            )
+                            }
+
+                        if (isFloatingLayout) {
+                            var floatingContainerSize by remember { mutableStateOf(IntSize.Zero) }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(backSquarePaddingValue)
+                                    .onSizeChanged { floatingContainerSize = it }
+                            ) {
+                                val containerW = when {
+                                    floatingContainerSize.width > 0 -> floatingContainerSize.width.toFloat()
+                                    viewModel.windowSize.value.width > 0 -> viewModel.windowSize.value.width.toFloat()
+                                    else -> with(density) { configuration.screenWidthDp.dp.toPx() }
+                                }
+                                val containerH = when {
+                                    floatingContainerSize.height > 0 -> floatingContainerSize.height.toFloat()
+                                    viewModel.windowSize.value.height > 0 -> viewModel.windowSize.value.height.toFloat()
+                                    else -> with(density) { configuration.screenHeightDp.dp.toPx() }
+                                }
+                                val padPx = with(density) { settings.padding.dp.toPx() }
+                                val minRenderableSizePx = (padPx * 2f) + 2f
+                                if (containerW >= minRenderableSizePx && containerH >= minRenderableSizePx) {
+                                    val layoutDirection = LocalLayoutDirection.current
+                                    val containerStartPadPx = with(density) {
+                                        backSquarePaddingValue.calculateLeftPadding(layoutDirection).toPx()
+                                    }
+                                    val containerTopPadPx = with(density) {
+                                        backSquarePaddingValue.calculateTopPadding().toPx()
+                                    }
+                                    val containerBottomPadPx = with(density) {
+                                        backSquarePaddingValue.calculateBottomPadding().toPx()
+                                    }
+                                    val imeOverlapPx = (with(density) { keyboardHeight.toPx() } - containerBottomPadPx).coerceAtLeast(0f)
+                                    val maxPanelWidthPx = with(density) { 420.dp.toPx() }
+                                    val panelOuterWidthPx = minOf(maxPanelWidthPx, containerW).coerceAtLeast(minRenderableSizePx)
+                                    val cursorAnchor = viewModel.bottomPanelCursorAnchor.value
+
+                                    val floatingModifier: Modifier
+                                    val maxInnerHeightDp: Dp
+                                    val floatingAnchor: FloatingPanelAnchor
+
+                                    if (cursorAnchor != null) {
+                                        val cursorX = (cursorAnchor.x - containerStartPadPx).coerceIn(0f, containerW)
+                                        val cursorY = (cursorAnchor.y - containerTopPadPx).coerceIn(0f, containerH)
+                                        val urlBarOuterHeightPx = with(density) {
+                                            (settings.heightForLayer(1) + settings.padding * 2).dp.toPx()
+                                        }
+                                        val halfUrlBarPx = urlBarOuterHeightPx / 2f
+                                        val panelStartPx = (cursorX - (panelOuterWidthPx / 2f))
+                                            .coerceIn(0f, (containerW - panelOuterWidthPx).coerceAtLeast(0f))
+                                        floatingAnchor = FloatingPanelAnchor.CURSOR
+
+                                        if (cursorY < containerH * 0.5f) {
+                                            // center url bar vertically on cursor in top half
+                                            val panelTopPx = (cursorY - halfUrlBarPx)
+                                                .coerceIn(0f, (containerH - urlBarOuterHeightPx).coerceAtLeast(0f))
+                                            maxInnerHeightDp = with(density) {
+                                                (containerH - imeOverlapPx - panelTopPx - (padPx * 2)).coerceAtLeast(120f).toDp()
+                                            }
+                                            floatingModifier = Modifier
+                                                .align(Alignment.TopStart)
+                                                .padding(
+                                                    start = with(density) { panelStartPx.toDp() },
+                                                    top = with(density) { panelTopPx.toDp() }
+                                                )
+                                                .width(with(density) { panelOuterWidthPx.toDp() })
+                                        } else {
+                                            // center url bar vertically on cursor in bottom half
+                                            val baseBottomOffsetPx = (containerH - (cursorY + halfUrlBarPx))
+                                                .coerceIn(0f, (containerH - urlBarOuterHeightPx).coerceAtLeast(0f))
+                                            val effectiveBottomOffsetPx = maxOf(baseBottomOffsetPx, imeOverlapPx)
+                                            maxInnerHeightDp = with(density) {
+                                                (containerH - effectiveBottomOffsetPx - (padPx * 2)).coerceAtLeast(120f).toDp()
+                                            }
+                                            floatingModifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .padding(
+                                                    start = with(density) { panelStartPx.toDp() },
+                                                    bottom = with(density) { effectiveBottomOffsetPx.toDp() }
+                                                )
+                                                .width(with(density) { panelOuterWidthPx.toDp() })
+                                        }
+                                    } else {
+                                        val bsSizePx = with(density) { settings.heightForLayer(1).dp.toPx() }
+                                        val bsVisibleW = (containerW - bsSizePx - (padPx * 2)).coerceAtLeast(0f)
+                                        val bsVisibleH = (containerH - bsSizePx - (padPx * 2)).coerceAtLeast(0f)
+                                        val bsLeftPx = bsVisibleW * settings.backSquareX + padPx
+                                        val bsRightPx = bsLeftPx + bsSizePx
+                                        val bsTopPx = bsVisibleH * settings.backSquareY + padPx
+                                        val bsBottomPx = bsTopPx + bsSizePx
+
+                                        val panelStartPx = when {
+                                            settings.backSquareX <= 0.15f -> 0f
+                                            settings.backSquareX >= 0.85f -> (containerW - panelOuterWidthPx).coerceAtLeast(0f)
+                                            else -> (((bsLeftPx + bsRightPx) / 2f) - (panelOuterWidthPx / 2f))
+                                                .coerceIn(0f, (containerW - panelOuterWidthPx).coerceAtLeast(0f))
+                                        }
+
+                                        val atLeft = settings.backSquareX <= 0.01f
+                                        val atRight = settings.backSquareX >= 0.99f
+                                        val atTop = settings.backSquareY <= 0.01f
+                                        val atBottom = settings.backSquareY >= 0.99f
+                                        floatingAnchor = when {
+                                            atTop -> FloatingPanelAnchor.TOP
+                                            atBottom -> FloatingPanelAnchor.BOTTOM
+                                            atLeft -> FloatingPanelAnchor.LEFT
+                                            atRight -> FloatingPanelAnchor.RIGHT
+                                            settings.backSquareY < 0.5f -> FloatingPanelAnchor.TOP
+                                            else -> FloatingPanelAnchor.BOTTOM
+                                        }
+                                        val anchorTop = settings.backSquareY < 0.5f
+
+                                        if (anchorTop) {
+                                            // anchor top edge of inner panel to top edge of back square
+                                            val panelTopPx = (bsTopPx - padPx).coerceAtLeast(0f)
+                                            maxInnerHeightDp = with(density) {
+                                                (containerH - imeOverlapPx - panelTopPx - (padPx * 2)).coerceAtLeast(120f).toDp()
+                                            }
+                                            floatingModifier = Modifier
+                                                .align(Alignment.TopStart)
+                                                .padding(
+                                                    start = with(density) { panelStartPx.toDp() },
+                                                    top = with(density) { panelTopPx.toDp() }
+                                                )
+                                                .width(with(density) { panelOuterWidthPx.toDp() })
+                                        } else {
+                                            // anchor bottom edge of inner panel to bottom edge of back square
+                                            val baseBottomOffsetPx = (containerH - bsBottomPx - padPx).coerceAtLeast(0f)
+                                            val effectiveBottomOffsetPx = maxOf(baseBottomOffsetPx, imeOverlapPx)
+                                            maxInnerHeightDp = with(density) {
+                                                (containerH - effectiveBottomOffsetPx - (padPx * 2)).coerceAtLeast(120f).toDp()
+                                            }
+                                            floatingModifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .padding(
+                                                    start = with(density) { panelStartPx.toDp() },
+                                                    bottom = with(density) { effectiveBottomOffsetPx.toDp() }
+                                                )
+                                                .width(with(density) { panelOuterWidthPx.toDp() })
                                         }
                                     }
-                                    textFieldState.setTextAndPlaceCursorAtEnd(targetUrl.toDomain())
-                                    viewModel.updateUI {
-                                        it.copy(
-                                            isFocusOnUrlTextField = false,
-                                            isUrlOverlayBoxVisible = true
+
+                                    renderBottomPanel(floatingModifier, 0.dp, maxInnerHeightDp, floatingAnchor)
+                                }
+                            }
+                        } else {
+                            renderBottomPanel(
+                                Modifier
+                                    .padding(
+                                        PaddingValues(
+                                            start = floatingPanelStartPadding,
+                                            end = floatingPanelEndPadding,
+                                            bottom = 0.dp,
+                                            top = 0.dp
                                         )
-                                    }
-                                    val (liveSession, _) = resolveLiveActiveSession()
-                                    webViewLoad(liveSession, targetUrl, context)
-                                }
-
-                                focusManager.clearFocus()
-                                keyboardController?.hide()
-                            },
-                            onRemoveSuggestion = { suggestionToRemove ->
-                                confirmationPopup(
-                                    message = R.string.confirm_remove_suggestion,
-                                    onConfirm = {
-                                        viewModel.removeSuggestionFromHistory(suggestionToRemove)
-                                    },
-                                    onCancel = {}
-                                )
-                            },
-                            activeSession = activeSession,
-                            confirmationPopup = ::confirmationPopup,
-                            urlBarFocusRequester = urlBarFocusRequester,
-
-                            updateInspectingTab = { tab ->
-                                if (tab.id != 0L) {
-                                    viewModel.updateUI { it.copy(inspectingTabId = tab.id) }
-                                } else {
-                                    viewModel.updateUI { it.copy(isTabDataPanelVisible = false) }
-                                }
-
-                            },
-                            isTabDataPanelVisible = uiState.value.isTabDataPanelVisible,
-                            handleCloseInspectedTab = handleCloseInspectedTab,
-                            handleClearInspectedTabData = handleClearInspectedTabData,
-                            handlePermissionToggle = handlePermissionToggle,
-
-
-                            onDownloadRowClicked = handleOpenFile,
-                            onOpenFolderClicked = handleOpenDownloadsFolder,
-
-
-                            navigateWebView = {
-                                navigateWebView()
-                            },
-                            hapticFeedback = hapticFeedback,
-                            setActiveNavAction = { viewModel.activeNavAction.value = it },
-
-                            state = if (viewModel.jsDialogState.value != null) viewModel.jsDialogState.value!! else null,
-                            onDismiss = { viewModel.jsDialogState.value = null },
-
-                            permissionLauncher = permissionLauncher,
-
-                            focusManager = focusManager,
-                            keyboardController = keyboardController,
-                            onNewUrl = { newUrl ->
-                                val virtualUrl = marcinlowercase.a.core.server.LocalAppServer.toVirtualUrl(newUrl)
-                                viewModel.activeTab?.let { tab ->
-                                    val cachedIcon = tab.faviconCache[virtualUrl] ?: ""
-                                    viewModel.updateTabById(tab.id) {
-                                        it.copy(
-                                            currentURL = virtualUrl,
-                                            currentFaviconUrl = cachedIcon,
-                                            errorState = null
-                                        )
-                                    }
-                                }
-                                textFieldState.setTextAndPlaceCursorAtEnd(virtualUrl.toDomain())
-                                val (liveSession, _) = resolveLiveActiveSession()
-                                webViewLoad(liveSession, newUrl, context)
-                            },
-
+                                    )
+                                    .windowInsetsPadding(WindowInsets.ime)
+                                    .align(Alignment.BottomCenter),
+                                floatingPanelBottomPadding,
+                                null,
+                                FloatingPanelAnchor.BOTTOM
                             )
+                        }
 
                         BuildPanel(
                             modifier = Modifier

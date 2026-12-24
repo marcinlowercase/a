@@ -16,6 +16,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -44,6 +45,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,9 +73,11 @@ import androidx.core.graphics.toColorInt
 import kotlinx.coroutines.delay
 import marcinlowercase.a.R
 import marcinlowercase.a.core.constant.privacy_policy_url
+import marcinlowercase.a.core.data_class.BrowserSettings
 import marcinlowercase.a.core.data_class.OptionItem
 import marcinlowercase.a.core.enum_class.BrowserOption
 import marcinlowercase.a.core.enum_class.BrowserSettingField
+import marcinlowercase.a.core.enum_class.LayoutMode
 import marcinlowercase.a.core.enum_class.SearchEngine
 import marcinlowercase.a.ui.component.CustomIconButton
 import marcinlowercase.a.ui.viewmodel.LocalBrowserViewModel
@@ -107,6 +111,7 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.text.input.KeyboardType
 import marcinlowercase.a.core.data_class.LandscapeInputSession
 import marcinlowercase.a.core.enum_class.PipAction
+import marcinlowercase.a.core.function.SafeFillPageSize
 import marcinlowercase.a.core.function.mouseHorizontalPagerScroll
 import marcinlowercase.a.core.function.mouseVerticalPagerScroll
 
@@ -194,7 +199,7 @@ fun rememberBrowserOptionsRegistry(
                 contentDescription = R.string.desc_find_in_page,
                 enabled = uiState.value.isFindInPageVisible
             ) {
-                val keepOptionsInLandscape = uiState.value.isLandscape && !uiState.value.isOnFullscreenVideo
+                val keepOptionsInLandscape = uiState.value.layoutMode == LayoutMode.DOUBLE && !uiState.value.isOnFullscreenVideo
                 viewModel.updateUI {
                     it.copy(
                         isFindInPageVisible = !it.isFindInPageVisible,
@@ -209,7 +214,7 @@ fun rememberBrowserOptionsRegistry(
                 contentDescription = R.string.desc_download_panel,
                 enabled = uiState.value.isDownloadPanelVisible
             ) {
-                val keepOptionsInLandscape = uiState.value.isLandscape && !uiState.value.isOnFullscreenVideo
+                val keepOptionsInLandscape = uiState.value.layoutMode == LayoutMode.DOUBLE && !uiState.value.isOnFullscreenVideo
                 viewModel.updateUI {
                     it.copy(
                         isDownloadPanelVisible = !it.isDownloadPanelVisible,
@@ -224,7 +229,7 @@ fun rememberBrowserOptionsRegistry(
                 contentDescription = R.string.desc_settings,
                 enabled = uiState.value.isSettingsPanelVisible
             ) {
-                val keepOptionsInLandscape = uiState.value.isLandscape && !uiState.value.isOnFullscreenVideo
+                val keepOptionsInLandscape = uiState.value.layoutMode == LayoutMode.DOUBLE && !uiState.value.isOnFullscreenVideo
                 viewModel.updateUI {
                     it.copy(
                         isSettingsPanelVisible = !it.isSettingsPanelVisible,
@@ -371,10 +376,10 @@ fun rememberBrowserOptionsRegistry(
                 id = BrowserOption.SYNC,
                 iconRes = if (viewModel.isLoggedIn()) R.drawable.ic_cloud_sync else R.drawable.ic_google_logo,
                 contentDescription = if (viewModel.isLoggedIn()) R.string.desc_sync else R.string.desc_login,
-                enabled = uiState.value.isSyncPanelVisible// Disable click if not logged in
+                enabled = uiState.value.isSyncPanelVisible
             ) {
                 if (viewModel.isLoggedIn()) {
-                    val keepVerticalPanelsInLandscape = uiState.value.isLandscape && !uiState.value.isOnFullscreenVideo
+                    val keepVerticalPanelsInLandscape = uiState.value.layoutMode == LayoutMode.DOUBLE && !uiState.value.isOnFullscreenVideo
                     viewModel.updateUI {
                         it.copy(
                             isSyncPanelVisible = !it.isSyncPanelVisible,
@@ -602,6 +607,7 @@ fun OptionsPanel(
 
     val displayOptions = currentOrderIds.filter { opt ->
         if (uiState.value.windowMode != WindowMode.FULLSCREEN && opt == BrowserOption.FULLSCREEN) return@filter false
+        if ((uiState.value.isExternalDisplay || uiState.value.layoutMode == LayoutMode.FLOATING) && opt == BrowserOption.ROTATE) return@filter false
         if (settings.value.cornerRadiusForLayer(0) == 0f && opt == BrowserOption.SHARP_MODE) return@filter false
         viewModel.isSortingButtons.value || !viewModel.isOptionHidden(opt, settings.value)
     }.mapNotNull { registry[it] }
@@ -612,8 +618,9 @@ fun OptionsPanel(
     val initialInfinitePage =
         if (realPageCount > 0) (Int.MAX_VALUE / 2) - ((Int.MAX_VALUE / 2) % realPageCount) + savedPageOffset else 0
 
-    val pagerState =
+    val pagerState = key(isLandscapeLayout) {
         rememberPagerState(initialPage = initialInfinitePage, pageCount = { Int.MAX_VALUE })
+    }
 
     LaunchedEffect(pagerState.currentPage, realPageCount) {
         if (realPageCount > 0) {
@@ -649,14 +656,15 @@ fun OptionsPanel(
     }
    if (displayOptions.isNotEmpty()) {
         if (isLandscapeLayout) {
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .width(settings.value.heightForLayer(2).dp + settings.value.padding.dp * 2)
                     .height(leftStemHeight)
 
             ) {
-                VerticalPager(
+                if (maxHeight > 1.dp) VerticalPager(
                     state = pagerState,
+                    pageSize = SafeFillPageSize,
                     modifier = Modifier
                         .fillMaxSize()
                         .mouseVerticalPagerScroll(pagerState, enabled = realPageCount > 1)
@@ -722,9 +730,10 @@ fun OptionsPanel(
                 }
             }
         } else {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            HorizontalPager(
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            if (maxWidth > 1.dp) HorizontalPager(
                 state = pagerState,
+                pageSize = SafeFillPageSize,
                 modifier = Modifier
                     .fillMaxWidth()
                     .mouseHorizontalPagerScroll(pagerState, enabled = realPageCount > 1),
@@ -827,7 +836,8 @@ fun SettingsPanel(
     val viewModel = LocalBrowserViewModel.current
     val uiState = viewModel.uiState.collectAsState()
     val settings = viewModel.browserSettings.collectAsState()
-    val isFirstModeLoad = settings.value.isFirstLoadForMode(uiState.value.windowMode)
+    val currentDisplayId = uiState.value.currentDisplayId
+    val isFirstModeLoad = settings.value.isFirstLoadFor(currentDisplayId, uiState.value.windowMode)
 
     var internalView by remember { mutableStateOf(targetSetting) }
     val currentView = currentViewOverride ?: internalView
@@ -836,8 +846,8 @@ fun SettingsPanel(
         else internalView = newView
     }
 
-    LaunchedEffect(isFirstModeLoad, uiState.value.windowMode) {
-        if (settings.value.isFirstLoadForMode(uiState.value.windowMode)) {
+    LaunchedEffect(isFirstModeLoad, uiState.value.windowMode, currentDisplayId) {
+        if (settings.value.isFirstLoadFor(currentDisplayId, uiState.value.windowMode)) {
             setCurrentView(SettingPanelView.CORNER_RADIUS)
         }
     }
@@ -846,11 +856,36 @@ fun SettingsPanel(
         if (!isFirstModeLoad) {
             setCurrentView(SettingPanelView.MAIN)
         } else {
+            val mode = uiState.value.windowMode
+            val key = BrowserSettings.cornerRadiusKey(currentDisplayId, mode)
             viewModel.updateSettings { current ->
-                when (uiState.value.windowMode) {
-                    WindowMode.FULLSCREEN -> current.copy(isFirstAppLoad = false)
-                    WindowMode.SPLIT -> current.copy(isFirstSplitLoad = false)
-                    WindowMode.FLOAT -> current.copy(isFirstFloatLoad = false)
+                val updatedRadii = current.displayCornerRadii.toMutableMap().apply {
+                    put(key, current.currentCornerRadius)
+                }
+                val updatedConfigured = current.configuredCornerRadiusKeys + key
+                when {
+                    currentDisplayId == 0 && mode == WindowMode.FULLSCREEN -> current.copy(
+                        isFirstAppLoad = false,
+                        hardwareCornerRadius = current.currentCornerRadius,
+                        displayCornerRadii = updatedRadii,
+                        configuredCornerRadiusKeys = updatedConfigured
+                    )
+                    currentDisplayId == 0 && mode == WindowMode.SPLIT -> current.copy(
+                        isFirstSplitLoad = false,
+                        splitCornerRadius = current.currentCornerRadius,
+                        displayCornerRadii = updatedRadii,
+                        configuredCornerRadiusKeys = updatedConfigured
+                    )
+                    currentDisplayId == 0 && mode == WindowMode.FLOAT -> current.copy(
+                        isFirstFloatLoad = false,
+                        floatCornerRadius = current.currentCornerRadius,
+                        displayCornerRadii = updatedRadii,
+                        configuredCornerRadiusKeys = updatedConfigured
+                    )
+                    else -> current.copy(
+                        displayCornerRadii = updatedRadii,
+                        configuredCornerRadiusKeys = updatedConfigured
+                    )
                 }
             }
             viewModel.updateUI { it.copy(isSettingsPanelVisible = false) }
@@ -907,6 +942,7 @@ fun SettingsPanel(
 
     val displayOptions = currentOrderIds.filter { opt ->
         if (uiState.value.windowMode != WindowMode.FULLSCREEN && opt == BrowserOption.FULLSCREEN) return@filter false
+        if ((uiState.value.isExternalDisplay || uiState.value.layoutMode == LayoutMode.FLOATING) && opt == BrowserOption.ROTATE) return@filter false
         if (settings.value.cornerRadiusForLayer(0) == 0f && opt == BrowserOption.SHARP_MODE) return@filter false
         viewModel.isSortingButtons.value || !viewModel.isOptionHidden(opt, settings.value)
     }.mapNotNull { registry[it] }
@@ -917,8 +953,10 @@ fun SettingsPanel(
     val initialInfinitePage =
         if (realPageCount > 0) (Int.MAX_VALUE / 2) - ((Int.MAX_VALUE / 2) % realPageCount) + savedPageOffset else 0
 
-    val pagerState =
+    val isLandscapeLeftColumn = isLandscapeLayout && renderMainOnly
+    val pagerState = key(isLandscapeLeftColumn) {
         rememberPagerState(initialPage = initialInfinitePage, pageCount = { Int.MAX_VALUE })
+    }
 
     if (!renderSubViewsOnly) {
         LaunchedEffect(pagerState.currentPage, realPageCount) {
@@ -952,7 +990,6 @@ fun SettingsPanel(
         else -> true
     })
 
-    val isLandscapeLeftColumn = isLandscapeLayout && renderMainOnly
     val landscapeStartPadding by animateDpAsState(
         targetValue = if (uiState.value.isOptionsPanelVisible) 0.dp else settings.value.padding.dp,
         animationSpec = tween(settings.value.animationSpeedForLayer(1)),
@@ -1016,13 +1053,15 @@ fun SettingsPanel(
                     SettingPanelView.MAIN -> {
                         if (displayOptions.isNotEmpty()) {
                             if (isLandscapeLeftColumn) {
-                                VerticalPager(
-                                    state = pagerState,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .mouseVerticalPagerScroll(pagerState, enabled = realPageCount > 1),
-                                    userScrollEnabled = realPageCount > 1
-                                ) { pageIndex ->
+                                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                                    if (maxHeight > 1.dp) VerticalPager(
+                                        state = pagerState,
+                                        pageSize = SafeFillPageSize,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .mouseVerticalPagerScroll(pagerState, enabled = realPageCount > 1),
+                                        userScrollEnabled = realPageCount > 1
+                                    ) { pageIndex ->
                                     val actualPageIndex =
                                         if (realPageCount > 0) pageIndex % realPageCount else 0
                                     val pageOptions = optionPages.getOrNull(actualPageIndex) ?: emptyList()
@@ -1095,15 +1134,18 @@ fun SettingsPanel(
                                             Spacer(modifier = Modifier.weight(1f).fillMaxWidth())
                                         }
                                     }
+                                    }
                                 }
                             } else {
-                            HorizontalPager(
-                                state = pagerState,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .mouseHorizontalPagerScroll(pagerState, enabled = realPageCount > 1),
-                                userScrollEnabled = realPageCount > 1
-                            ) { pageIndex ->
+                            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                                if (maxWidth > 1.dp) HorizontalPager(
+                                    state = pagerState,
+                                    pageSize = SafeFillPageSize,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .mouseHorizontalPagerScroll(pagerState, enabled = realPageCount > 1),
+                                    userScrollEnabled = realPageCount > 1
+                                ) { pageIndex ->
                                 val actualPageIndex =
                                     if (realPageCount > 0) pageIndex % realPageCount else 0
                                 val pageOptions = optionPages.getOrNull(actualPageIndex) ?: emptyList()
@@ -1187,6 +1229,7 @@ fun SettingsPanel(
                                                 .fillMaxSize())
                                         }
                                     }
+                                }
                                 }
                             }
                             }
@@ -1433,7 +1476,7 @@ fun SettingsPanel(
                                         tint = MaterialTheme.colorScheme.surfaceContainer
                                     )
                                 }
-                                val isLandscapeTypingMode = uiState.value.isLandscape && !uiState.value.isOnFullscreenVideo
+                                val isLandscapeTypingMode = uiState.value.useFullscreenTextInput
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)

@@ -133,7 +133,9 @@ import marcinlowercase.a.core.data_class.Suggestion
 import marcinlowercase.a.core.data_class.Tab
 import marcinlowercase.a.core.enum_class.AppState
 import marcinlowercase.a.core.enum_class.BrowserOption
+import marcinlowercase.a.core.enum_class.FloatingPanelAnchor
 import marcinlowercase.a.core.enum_class.GestureNavAction
+import marcinlowercase.a.core.enum_class.LayoutMode
 import marcinlowercase.a.core.enum_class.RevealState
 import marcinlowercase.a.core.enum_class.SearchEngine
 import marcinlowercase.a.core.enum_class.SuggestionSource
@@ -163,6 +165,9 @@ fun BottomPanel(
     floatingPanelBottomPadding: Dp,
     floatingPanelStartPadding: Dp = 0.dp,
     floatingPanelEndPadding: Dp = 0.dp,
+    isFloatingLayout: Boolean = false,
+    floatingMaxHeightDp: Dp? = null,
+    floatingAnchor: FloatingPanelAnchor = FloatingPanelAnchor.BOTTOM,
     draggableState: AnchoredDraggableState<RevealState>,
     flingBehavior: FlingBehavior,
     onDownload: (String) -> Unit,
@@ -220,23 +225,27 @@ fun BottomPanel(
     SideEffect {
         wasPanelVisible = uiState.value.isBottomPanelVisible
     }
+    val enterTransition = when {
+        isModeSwitch -> slideInHorizontally(tween(speed)) { -it }
+        isFloatingLayout && floatingAnchor == FloatingPanelAnchor.CURSOR -> fadeIn(tween(speed))
+        isFloatingLayout && floatingAnchor == FloatingPanelAnchor.LEFT -> slideInHorizontally(tween(speed)) { -it }
+        isFloatingLayout && floatingAnchor == FloatingPanelAnchor.RIGHT -> slideInHorizontally(tween(speed)) { it }
+        isFloatingLayout && floatingAnchor == FloatingPanelAnchor.TOP -> slideInVertically(tween(speed)) { -it }
+        else -> slideInVertically(tween(speed)) { it }
+    }
+    val exitTransition = when {
+        uiState.value.isBottomPanelVisible -> slideOutHorizontally(tween(speed)) { -it }
+        isFloatingLayout && floatingAnchor == FloatingPanelAnchor.CURSOR -> fadeOut(tween(speed))
+        isFloatingLayout && floatingAnchor == FloatingPanelAnchor.LEFT -> slideOutHorizontally(tween(speed)) { -it }
+        isFloatingLayout && floatingAnchor == FloatingPanelAnchor.RIGHT -> slideOutHorizontally(tween(speed)) { it }
+        isFloatingLayout && floatingAnchor == FloatingPanelAnchor.TOP -> slideOutVertically(tween(speed)) { -it }
+        else -> slideOutVertically(tween(speed)) { it }
+    }
     AnimatedVisibility(
         modifier = modifier,
         visible = uiState.value.appState == AppState.REGULAR && uiState.value.isBottomPanelVisible,
-        enter = if (isModeSwitch) {
-            // Returning from Build Mode: slide in from left to right
-            slideInHorizontally(tween(speed)) { -it }
-        } else {
-            // Normal reveal from BackSquare: slide up vertically
-            slideInVertically(tween(speed)) { it }
-        },
-        exit = if (uiState.value.isBottomPanelVisible) {
-            // Entering Build Mode: slide out to the LEFT
-            slideOutHorizontally(tween(speed)) { -it }
-        } else {
-            // Normal dismiss on webview touch: slide down vertically
-            slideOutVertically(tween(speed)) { it }
-        }
+        enter = enterTransition,
+        exit = exitTransition
     ) {
         val clipboard = LocalClipboard.current
 
@@ -261,7 +270,7 @@ fun BottomPanel(
             coroutineScope.launch {
                 delay(500.milliseconds)
                 isPickingImage.value = false
-                if (!viewModel.uiState.value.isLandscape || viewModel.uiState.value.isOnFullscreenVideo) {
+                if (!viewModel.uiState.value.useFullscreenTextInput) {
                     delay(50.milliseconds)
                     urlBarFocusRequester.requestFocus()
                     keyboardController?.show()
@@ -277,7 +286,10 @@ fun BottomPanel(
                 !uiState.value.isPermissionPanelVisible &&
                 !uiState.value.isNavPanelVisible
 
-        val isLandscapeLayout = uiState.value.isLandscape && !uiState.value.isOnFullscreenVideo
+        val isLandscapeLayout = uiState.value.layoutMode == LayoutMode.DOUBLE && !uiState.value.isOnFullscreenVideo
+        val ignoreSplitClamp = isFloatingLayout || uiState.value.isExternalDisplay
+        val useFullscreenTextInput = uiState.value.useFullscreenTextInput
+        val currentUseFullscreenTextInput by rememberUpdatedState(useFullscreenTextInput)
         var currentSettingView by remember { mutableStateOf(SettingPanelView.MAIN) }
         var hasLandscapeUrlDraft by remember { mutableStateOf(false) }
 
@@ -294,6 +306,8 @@ fun BottomPanel(
             settings.value.hiddenOptions,
             settings.value.currentCornerRadius,
             uiState.value.windowMode,
+            uiState.value.layoutMode,
+            uiState.value.isExternalDisplay,
             viewModel.isSortingButtons.value
         ) {
             settings.value.optionsOrder.split(",").mapNotNull {
@@ -304,6 +318,7 @@ fun BottomPanel(
                 }
             }.any { opt ->
                 if (uiState.value.windowMode != WindowMode.FULLSCREEN && opt == BrowserOption.FULLSCREEN) return@any false
+                if ((uiState.value.isExternalDisplay || uiState.value.layoutMode == LayoutMode.FLOATING) && opt == BrowserOption.ROTATE) return@any false
                 if (settings.value.cornerRadiusForLayer(0) == 0f && opt == BrowserOption.SHARP_MODE) return@any false
                 viewModel.isSortingButtons.value || !viewModel.isOptionHidden(opt, settings.value)
             }
@@ -315,15 +330,17 @@ fun BottomPanel(
         val landscapeAppsHeightDp = settings.value.maxContainerSizeForLayer(
             3,
             uiState.value.windowMode,
-            isLandscape = true,
+            isDoubleLayout = true,
             listHeightOverride = settings.value.getAppsListHeight(
                 uiState.value.windowMode,
-                isLandscape = true
-            )
+                isDoubleLayout = true,
+                ignoreSplitClamp = ignoreSplitClamp
+            ),
+            ignoreSplitClamp = ignoreSplitClamp
         ).dp + settings.value.padding.dp
         val landscapeAppsHeightPx = with(density) { landscapeAppsHeightDp.toPx() }
 
-        val isFirstModeLoad = settings.value.isFirstLoadForMode(uiState.value.windowMode)
+        val isFirstModeLoad = settings.value.isFirstLoadFor(uiState.value.currentDisplayId, uiState.value.windowMode)
         val isLandscapeSettingsSubView = currentSettingView != SettingPanelView.MAIN || isFirstModeLoad
         SideEffect {
             viewModel.isLandscapeSettingsSubView.value = isLandscapeSettingsSubView
@@ -1562,7 +1579,7 @@ fun BottomPanel(
 
         LaunchedEffect(Unit) {
             viewModel.keyboardShortcutManager.shortcutEvents.collect { shortcut ->
-                if (currentIsLandscapeLayout) {
+                if (currentUseFullscreenTextInput) {
                     when (shortcut) {
                         BrowserShortcut.FOCUS_OR_EDIT_URL -> currentOpenLandscapeUrlInput(KeyboardShortcutManager.UrlFocusAction.SELECT_ALL)
                         BrowserShortcut.NEW_TAB -> currentOpenLandscapeUrlInput(KeyboardShortcutManager.UrlFocusAction.EMPTY)
@@ -1604,7 +1621,8 @@ fun BottomPanel(
                             max = settings.value.maxContainerSizeForLayer(
                                 3,
                                 uiState.value.windowMode,
-                                isLandscapeLayout
+                                isDoubleLayout = isLandscapeLayout,
+                                ignoreSplitClamp = ignoreSplitClamp
                             ).dp
                         ),
                     reverseLayout = true,
@@ -1682,9 +1700,9 @@ fun BottomPanel(
                 else fadeOut(tween(settings.value.animationSpeedForLayer(1)))
             ) {
                 val pendingUrlFocusAction by viewModel.keyboardShortcutManager.pendingUrlFocusAction.collectAsState()
-                LaunchedEffect(pendingUrlFocusAction, isLandscapeLayout) {
+                LaunchedEffect(pendingUrlFocusAction, useFullscreenTextInput) {
                     if (pendingUrlFocusAction != null) {
-                        if (isLandscapeLayout) {
+                        if (useFullscreenTextInput) {
                             val action = viewModel.keyboardShortcutManager.consumePendingUrlFocusAction()
                             openLandscapeUrlInput(action)
                         } else {
@@ -1725,7 +1743,7 @@ fun BottomPanel(
                                 TextField(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .focusProperties { canFocus = !isLandscapeLayout }
+                                        .focusProperties { canFocus = !useFullscreenTextInput }
                                         .heightIn(min = settings.value.heightForLayer(2).dp)
                                         .onFocusChanged { focusState ->
                                             val wasFocused = wasIconFieldFocused
@@ -1733,8 +1751,8 @@ fun BottomPanel(
                                             viewModel.updateUI {
                                                 it.copy(isFocusOnIconUrlTextField = focusState.isFocused)
                                             }
-                                            // only run blur cleanup when focus was actually held and lost in portrait
-                                            if (wasFocused && !focusState.isFocused && !isLandscapeLayout) {
+                                            // only run blur cleanup when focus was actually held and lost inline
+                                            if (wasFocused && !focusState.isFocused && !useFullscreenTextInput) {
                                                 val input = (customIconUrlState.text).toString().trim()
                                                 if (input.isNotEmpty()) {
                                                     val isValid =
@@ -1808,7 +1826,7 @@ fun BottomPanel(
                                         ),
                                     )
                                 )
-                                if (isLandscapeLayout) {
+                                if (useFullscreenTextInput) {
                                     Box(
                                         modifier = Modifier
                                             .matchParentSize()
@@ -1843,7 +1861,7 @@ fun BottomPanel(
                             modifier = Modifier
                                 .heightIn(min = settings.value.heightForLayer(1).dp)
                                 .fillMaxWidth()
-                                .focusProperties { canFocus = !isLandscapeLayout }
+                                .focusProperties { canFocus = !useFullscreenTextInput }
                                 .focusRequester(urlBarFocusRequester)
                                 .onFocusChanged { focusState ->
                                     val wasFocused = wasUrlFieldFocused
@@ -1915,7 +1933,7 @@ fun BottomPanel(
                                                 }
                                             }
                                         }
-                                    } else if (wasFocused && !isLandscapeLayout) {
+                                    } else if (wasFocused && !useFullscreenTextInput) {
                                         coroutineScope.launch {
                                             delay(150.milliseconds)
                                             val currentState = viewModel.uiState.value
@@ -2129,7 +2147,7 @@ fun BottomPanel(
                                                 longPressJob.cancel()
                                             }
                                             if (!movedBeforeLongPress) {
-                                                if (currentIsLandscapeLayout) {
+                                                if (currentUseFullscreenTextInput) {
                                                     currentOpenLandscapeUrlInput(null)
                                                 } else {
                                                     if (urlBarFocusRequester.requestFocus()) {
@@ -2150,7 +2168,7 @@ fun BottomPanel(
                                 }
                         ) {}
 
-                        if (isLandscapeLayout && isInlineSpecialInput) {
+                        if (useFullscreenTextInput && isInlineSpecialInput) {
                             Box(
                                 modifier = Modifier
                                     .matchParentSize()
@@ -2189,8 +2207,10 @@ fun BottomPanel(
         ) {
             if (isLandscapeLayout) {
                 val imeBottomDp = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
-                val leftStemHeight = (viewModel.screenSizeDp.value.height.dp - imeBottomDp - (settings.value.padding * 2).dp)
+                val rawLeftStemHeight = (viewModel.screenSizeDp.value.height.dp - imeBottomDp - (settings.value.padding * 2).dp)
                     .coerceAtLeast(120.dp)
+                val maxNaturalStemHeight = (settings.value.heightForLayer(2) * 4 + settings.value.padding * 5).dp
+                val leftStemHeight = minOf(rawLeftStemHeight, maxNaturalStemHeight)
                 val dragOffset = landscapeOptionsDraggableState.offset
                 val signedDrawerOffset = if (dragOffset.isNaN()) 0f else dragOffset * drawerSign
                 val swapRevealPx = (-signedDrawerOffset).coerceIn(0f, swapDistancePx)
@@ -2839,8 +2859,23 @@ fun BottomPanel(
                 Column(
                     modifier = Modifier
                         .padding(settings.value.padding.dp)
-                        .windowInsetsPadding(WindowInsets.ime)
-                        .padding(bottom = floatingPanelBottomPadding)
+                        .then(
+                            if (isFloatingLayout) {
+                                Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (floatingMaxHeightDp != null) {
+                                            Modifier.heightIn(max = floatingMaxHeightDp)
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                            } else {
+                                Modifier
+                                    .windowInsetsPadding(WindowInsets.ime)
+                                    .padding(bottom = floatingPanelBottomPadding)
+                            }
+                        )
                         .clip(RoundedCornerShape(settings.value.cornerRadiusForLayer(1).dp))
                         .background(MaterialTheme.colorScheme.surfaceContainer)
                         .anchoredDraggable(

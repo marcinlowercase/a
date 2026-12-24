@@ -1,6 +1,7 @@
 package marcinlowercase.a.core.data_class
 
 import marcinlowercase.a.core.enum_class.AppState
+import marcinlowercase.a.core.enum_class.LayoutMode
 import marcinlowercase.a.core.enum_class.WindowMode
 
 data class BrowserUIState(
@@ -62,8 +63,12 @@ data class BrowserUIState(
     val isLoading: Boolean = false,
     val isFirstLoadPWA: Boolean = true,
 
-    // Screen Size / Orientation / Window Mode
+    // screen size, orientation, layout, and window mode
     val windowMode: WindowMode = WindowMode.FULLSCREEN,
+    val layoutMode: LayoutMode = LayoutMode.SINGLE,
+    val useFullscreenTextInput: Boolean = false,
+    val currentDisplayId: Int = 0,
+    val isExternalDisplay: Boolean = false,
     val isLandscape: Boolean = false,
     val isLandscapeByButton: Boolean = false,
     val isSettingCornerRadius: Boolean = true,

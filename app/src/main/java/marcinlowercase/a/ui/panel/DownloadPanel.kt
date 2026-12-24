@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import marcinlowercase.a.R
 import marcinlowercase.a.core.data_class.DownloadItem
 import marcinlowercase.a.core.enum_class.DownloadStatus
+import marcinlowercase.a.core.enum_class.LayoutMode
 import marcinlowercase.a.core.function.formatSpeed
 import marcinlowercase.a.core.function.formatTimeRemaining
 import marcinlowercase.a.ui.component.CustomIconButton
@@ -109,7 +110,9 @@ fun DownloadPanel(
                             max = settings.value.maxContainerSizeForLayer(
                                 3,
                                 uiState.value.windowMode,
-                                uiState.value.isLandscape && !uiState.value.isOnFullscreenVideo
+                                isDoubleLayout = uiState.value.layoutMode == LayoutMode.DOUBLE && !uiState.value.isOnFullscreenVideo,
+                                ignoreSplitClamp = (uiState.value.layoutMode == LayoutMode.FLOATING && !uiState.value.isOnFullscreenVideo) ||
+                                    uiState.value.isExternalDisplay
                             ).dp
                         )
 

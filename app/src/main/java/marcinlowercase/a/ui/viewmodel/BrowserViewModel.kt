@@ -640,16 +640,51 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         } else {
             rawSettingsOrder
         }
+        val isFirstAppLoad = globalPrefs.getBoolean("is_first_app_load", true)
+        val isFirstSplitLoad = globalPrefs.getBoolean("is_first_split_load", true)
+        val isFirstFloatLoad = globalPrefs.getBoolean("is_first_float_load", true)
+        val hardwareCornerRadius = globalPrefs.getFloat("hardware_corner_radius", d.CORNER_RADIUS)
+        val floatCornerRadius = globalPrefs.getFloat("float_corner_radius", d.CORNER_RADIUS)
+        val splitCornerRadius = globalPrefs.getFloat("split_corner_radius", d.CORNER_RADIUS)
+
+        // migrate legacy built-in corner radii into display and mode map
+        val rawRadiiJson = globalPrefs.getString("display_corner_radii_json", null)
+        val displayCornerRadii = if (rawRadiiJson != null) {
+            try {
+                jsonParser.decodeFromString<Map<String, Float>>(rawRadiiJson)
+            } catch (_: Exception) {
+                emptyMap()
+            }
+        } else {
+            buildMap {
+                put(BrowserSettings.cornerRadiusKey(0, WindowMode.FULLSCREEN), hardwareCornerRadius)
+                put(BrowserSettings.cornerRadiusKey(0, WindowMode.SPLIT), splitCornerRadius)
+                put(BrowserSettings.cornerRadiusKey(0, WindowMode.FLOAT), floatCornerRadius)
+            }
+        }
+
+        val savedConfiguredKeys = globalPrefs.getStringSet("configured_corner_radius_keys", null)
+        val configuredCornerRadiusKeys = if (savedConfiguredKeys != null) {
+            savedConfiguredKeys.toSet()
+        } else {
+            buildSet {
+                if (!isFirstAppLoad) add(BrowserSettings.cornerRadiusKey(0, WindowMode.FULLSCREEN))
+                if (!isFirstSplitLoad) add(BrowserSettings.cornerRadiusKey(0, WindowMode.SPLIT))
+                if (!isFirstFloatLoad) add(BrowserSettings.cornerRadiusKey(0, WindowMode.FLOAT))
+            }
+        }
         return BrowserSettings(
-            // --- GLOBAL SETTINGS (Shared across all profiles) ---
-            isFirstAppLoad = globalPrefs.getBoolean("is_first_app_load", true),
-            isFirstSplitLoad = globalPrefs.getBoolean("is_first_split_load", true),
-            isFirstFloatLoad = globalPrefs.getBoolean("is_first_float_load", true),
+            // global settings shared across all profiles
+            isFirstAppLoad = isFirstAppLoad,
+            isFirstSplitLoad = isFirstSplitLoad,
+            isFirstFloatLoad = isFirstFloatLoad,
             padding = globalPrefs.getFloat("padding", d.PADDING),
             currentCornerRadius = globalPrefs.getFloat("current_corner_radius", d.CORNER_RADIUS),
-            hardwareCornerRadius =  globalPrefs.getFloat("hardware_corner_radius", d.CORNER_RADIUS),
-            floatCornerRadius = globalPrefs.getFloat("float_corner_radius", d.CORNER_RADIUS),
-            splitCornerRadius = globalPrefs.getFloat("split_corner_radius", d.CORNER_RADIUS),
+            hardwareCornerRadius = hardwareCornerRadius,
+            floatCornerRadius = floatCornerRadius,
+            splitCornerRadius = splitCornerRadius,
+            displayCornerRadii = displayCornerRadii,
+            configuredCornerRadiusKeys = configuredCornerRadiusKeys,
 
             singleLineHeight = globalPrefs.getFloat("single_line_height", d.SINGLE_LINE_HEIGHT),
             maxListHeight = globalPrefs.getFloat("max_list_height", d.MAX_LIST_HEIGHT),
@@ -740,12 +775,34 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         updateSettings { current ->
             when (field) {
                 BrowserSettingField.CORNER_RADIUS -> {
-                    when (_uiState.value.windowMode) {
-                        WindowMode.FULLSCREEN -> current.copy(hardwareCornerRadius = value as Float, currentCornerRadius = value)
-                        WindowMode.FLOAT -> current.copy(floatCornerRadius = value as Float, currentCornerRadius = value)
-                        WindowMode.SPLIT ->current.copy(splitCornerRadius = value as Float, currentCornerRadius = value)
+                    val newRadius = value as Float
+                    val displayId = activeDisplayId.intValue
+                    val mode = _uiState.value.windowMode
+                    val key = BrowserSettings.cornerRadiusKey(displayId, mode)
+                    val updatedRadii = current.displayCornerRadii.toMutableMap().apply {
+                        put(key, newRadius)
                     }
-
+                    when {
+                        displayId == 0 && mode == WindowMode.FULLSCREEN -> current.copy(
+                            hardwareCornerRadius = newRadius,
+                            currentCornerRadius = newRadius,
+                            displayCornerRadii = updatedRadii
+                        )
+                        displayId == 0 && mode == WindowMode.FLOAT -> current.copy(
+                            floatCornerRadius = newRadius,
+                            currentCornerRadius = newRadius,
+                            displayCornerRadii = updatedRadii
+                        )
+                        displayId == 0 && mode == WindowMode.SPLIT -> current.copy(
+                            splitCornerRadius = newRadius,
+                            currentCornerRadius = newRadius,
+                            displayCornerRadii = updatedRadii
+                        )
+                        else -> current.copy(
+                            currentCornerRadius = newRadius,
+                            displayCornerRadii = updatedRadii
+                        )
+                    }
                 }
                 BrowserSettingField.PADDING -> current.copy(padding = value as Float)
                 BrowserSettingField.ANIMATION_SPEED -> current.copy(animationSpeed = value as Float)
@@ -864,11 +921,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             putBoolean("is_first_app_load", settings.isFirstAppLoad)
             putBoolean("is_first_split_load", settings.isFirstSplitLoad)
             putBoolean("is_first_float_load", settings.isFirstFloatLoad)
+            putInt("active_display_id", activeDisplayId.intValue)
             putFloat("padding", settings.padding)
             putFloat("current_corner_radius", settings.currentCornerRadius)
             putFloat("hardware_corner_radius", settings.hardwareCornerRadius)
             putFloat("float_corner_radius", settings.floatCornerRadius)
             putFloat("split_corner_radius", settings.splitCornerRadius)
+            putString("display_corner_radii_json", jsonParser.encodeToString(settings.displayCornerRadii))
+            putStringSet("configured_corner_radius_keys", settings.configuredCornerRadiusKeys.toSet())
             putFloat("single_line_height", settings.singleLineHeight)
             putFloat("max_list_height", settings.maxListHeight)
             putInt("memory_usage", settings.memoryUsage)
@@ -1507,11 +1567,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 // Merge them: Keep cloud profile settings, but preserve ALL local global settings
                 val safeMergedSettings = cloudSettings.copy(
                     isFirstAppLoad = localSettings.isFirstAppLoad,
+                    isFirstSplitLoad = localSettings.isFirstSplitLoad,
+                    isFirstFloatLoad = localSettings.isFirstFloatLoad,
                     padding = localSettings.padding,
                     currentCornerRadius = localSettings.currentCornerRadius,
                     hardwareCornerRadius = localSettings.hardwareCornerRadius,
                     floatCornerRadius = localSettings.floatCornerRadius,
                     splitCornerRadius = localSettings.splitCornerRadius,
+                    displayCornerRadii = localSettings.displayCornerRadii,
+                    configuredCornerRadiusKeys = localSettings.configuredCornerRadiusKeys,
                     singleLineHeight = localSettings.singleLineHeight,
                     maxListHeight = localSettings.maxListHeight,
                     memoryUsage = localSettings.memoryUsage,
@@ -3088,6 +3152,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun syncActiveDisplayIdForProvider(displayId: Int) {
+        val context = getApplication<Application>()
+        val globalPrefs = context.getSharedPreferences("BrowserPrefs", Context.MODE_PRIVATE)
+        if (globalPrefs.getInt("active_display_id", 0) != displayId) {
+            globalPrefs.edit { putInt("active_display_id", displayId) }
+            notifySettingsProviderChanged()
+        }
+    }
+
     //endregion
     //region Permission Logic
     val pendingPermissionRequest = mutableStateOf<CustomPermissionRequest?>(null)
@@ -3277,6 +3350,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val activeNavAction = mutableStateOf(GestureNavAction.REFRESH)
     val overlayHeightPx = mutableFloatStateOf(0f)
     val cursorPointerPosition = mutableStateOf(Offset.Zero)
+    val lastMousePosition = mutableStateOf<Offset?>(null)
+    val bottomPanelCursorAnchor = mutableStateOf<Offset?>(null)
+    val windowSize = mutableStateOf(IntSize.Zero)
+    val windowSizeDp = mutableStateOf(IntSize.Zero)
+    val activeDisplayId = mutableIntStateOf(0)
     val screenSize = mutableStateOf(IntSize.Zero)
     val screenSizeDp = mutableStateOf(IntSize.Zero)
 

@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import marcinlowercase.a.R
 import marcinlowercase.a.core.enum_class.BrowserSettingField
+import marcinlowercase.a.core.enum_class.LayoutMode
 import marcinlowercase.a.core.enum_class.SearchEngine
 import marcinlowercase.a.ui.viewmodel.LocalBrowserViewModel
 import kotlin.math.roundToInt
@@ -182,13 +183,19 @@ fun SliderSetting(
 
             ) {
                 Icon(
-                    painter = painterResource(id = if(settings.value.isFirstLoadForMode(uiState.value.windowMode) ) R.drawable.ic_check else R.drawable.ic_arrow_back),
+                    painter = painterResource(
+                        id = if (settings.value.isFirstLoadFor(uiState.value.currentDisplayId, uiState.value.windowMode)) {
+                            R.drawable.ic_check
+                        } else {
+                            R.drawable.ic_arrow_back
+                        }
+                    ),
                     contentDescription = "Back to Settings",
                     tint = MaterialTheme.colorScheme.surfaceContainer
                 )
             }
 
-            val isLandscapeLayout = uiState.value.isLandscape && !uiState.value.isOnFullscreenVideo
+            val isLandscapeLayout = uiState.value.useFullscreenTextInput
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -396,7 +403,7 @@ fun TextSetting(
     val viewModel = LocalBrowserViewModel.current
     val settings = viewModel.browserSettings.collectAsState()
     val uiState = viewModel.uiState.collectAsState()
-    val isLandscapeLayout = uiState.value.isLandscape && !uiState.value.isOnFullscreenVideo
+    val isLandscapeLayout = uiState.value.useFullscreenTextInput
 
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -606,7 +613,13 @@ fun MultipleOptionSetting(
     val rowCount = ((options.size + 3) / 4).coerceAtLeast(1)
     val contentHeight = (settings.value.heightForLayer(3) * rowCount) +
             (settings.value.padding * (rowCount - 1))
-    val maxAllowedHeight = settings.value.maxContainerSizeForLayer(3, uiState.value.windowMode)
+    val maxAllowedHeight = settings.value.maxContainerSizeForLayer(
+        3,
+        uiState.value.windowMode,
+        isDoubleLayout = uiState.value.layoutMode == LayoutMode.DOUBLE && !uiState.value.isOnFullscreenVideo,
+        ignoreSplitClamp = (uiState.value.layoutMode == LayoutMode.FLOATING && !uiState.value.isOnFullscreenVideo) ||
+            uiState.value.isExternalDisplay
+    )
 
     Column(
         modifier = Modifier

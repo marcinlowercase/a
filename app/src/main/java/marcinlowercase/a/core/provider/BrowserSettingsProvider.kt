@@ -35,8 +35,22 @@ class BrowserSettingsProvider : ContentProvider() {
 
         val sharpMode = globalPrefs.getInt("current_sharp_mode", DefaultSettingValues.SHARP_MODE)
 
+        val activeDisplayId = globalPrefs.getInt("active_display_id", 0)
         val currentCornerRadius = globalPrefs.getFloat("current_corner_radius", DefaultSettingValues.CORNER_RADIUS)
-        val hardwareCornerRadius = globalPrefs.getFloat("hardware_corner_radius", DefaultSettingValues.CORNER_RADIUS)
+        val legacyHardwareCornerRadius = globalPrefs.getFloat("hardware_corner_radius", DefaultSettingValues.CORNER_RADIUS)
+        val hardwareCornerRadius = try {
+            val rawMap = globalPrefs.getString("display_corner_radii_json", null)
+            val key = "$activeDisplayId:FULLSCREEN"
+            if (!rawMap.isNullOrBlank()) {
+                val obj = org.json.JSONObject(rawMap)
+                if (obj.has(key)) obj.getDouble(key).toFloat()
+                else if (activeDisplayId == 0) legacyHardwareCornerRadius else 0f
+            } else {
+                if (activeDisplayId == 0) legacyHardwareCornerRadius else 0f
+            }
+        } catch (_: Exception) {
+            if (activeDisplayId == 0) legacyHardwareCornerRadius else 0f
+        }
         val padding = globalPrefs.getFloat("padding", DefaultSettingValues.PADDING)
 
         val isMaterialYou = prefsToUse.getBoolean(

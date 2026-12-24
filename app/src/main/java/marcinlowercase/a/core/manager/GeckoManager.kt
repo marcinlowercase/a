@@ -152,6 +152,9 @@ class GeckoManager(private val context: Context) {
     private val sessionPageTitleMap = mutableMapOf<GeckoSession, String>()
     private val sessionUrlMap = mutableMapOf<GeckoSession, String>()
 
+    @Volatile
+    var activeWindowWidthDp: Double = 0.0
+
     var isActiveMediaSessionPaused by mutableStateOf(true)
     private var isNotificationPlayPauseHidden = false
     var activePlaybackSpeed by mutableFloatStateOf(1.0f)
@@ -2641,8 +2644,8 @@ class GeckoManager(private val context: Context) {
                                 // Get the absolute LIVE screen dimensions from the Android System
                                 val displayMetrics =
                                     android.content.res.Resources.getSystem().displayMetrics
-                                val liveScreenWidthDp =
-                                    displayMetrics.widthPixels / displayMetrics.density.toDouble()
+                                val liveScreenWidthDp = activeWindowWidthDp.takeIf { it > 0.0 }
+                                    ?: (displayMetrics.widthPixels / displayMetrics.density.toDouble())
 
                                 val responseObj = JSONObject().apply {
                                     put("enabled", browserSettings.value.isEnabledOutSync)

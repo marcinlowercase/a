@@ -16,6 +16,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -51,6 +52,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import marcinlowercase.a.core.function.SafeFillPageSize
 import marcinlowercase.a.core.function.mouseHorizontalPagerScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -68,6 +70,7 @@ import kotlinx.coroutines.launch
 import marcinlowercase.a.R
 import marcinlowercase.a.core.data_class.App
 import marcinlowercase.a.core.data_class.activeOnHighlight
+import marcinlowercase.a.core.enum_class.LayoutMode
 import marcinlowercase.a.core.enum_class.RevealState
 import marcinlowercase.a.ui.viewmodel.LocalBrowserViewModel
 import kotlin.math.ceil
@@ -96,13 +99,20 @@ fun AppsPanel(
 //                settings.value.padding * numberOfPaddings
 //                ).dp
 
-  val inLandscape = uiState.value.isLandscape && !uiState.value.isOnFullscreenVideo
-    val appsListHeight = settings.value.getAppsListHeight(uiState.value.windowMode, inLandscape)
+    val inLandscape = uiState.value.layoutMode == LayoutMode.DOUBLE && !uiState.value.isOnFullscreenVideo
+    val ignoreSplitClamp = (uiState.value.layoutMode == LayoutMode.FLOATING && !uiState.value.isOnFullscreenVideo) ||
+        uiState.value.isExternalDisplay
+    val appsListHeight = settings.value.getAppsListHeight(
+        uiState.value.windowMode,
+        isDoubleLayout = inLandscape,
+        ignoreSplitClamp = ignoreSplitClamp
+    )
     val maxPanelHeight = settings.value.maxContainerSizeForLayer(
         3,
         uiState.value.windowMode,
-        inLandscape,
-        listHeightOverride = appsListHeight
+        isDoubleLayout = inLandscape,
+        listHeightOverride = appsListHeight,
+        ignoreSplitClamp = ignoreSplitClamp
     ).dp
     val profiles = viewModel.profiles
     val realPageCount = profiles.size
@@ -150,11 +160,13 @@ fun AppsPanel(
             }
         }
 
-        HorizontalPager(
-            state = pagerState,
-            modifier = Modifier.mouseHorizontalPagerScroll(pagerState, enabled = realPageCount > 1),
-            userScrollEnabled = realPageCount > 1
-        ) { page ->
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            if (maxWidth > 1.dp) HorizontalPager(
+                state = pagerState,
+                pageSize = SafeFillPageSize,
+                modifier = Modifier.mouseHorizontalPagerScroll(pagerState, enabled = realPageCount > 1),
+                userScrollEnabled = realPageCount > 1
+            ) { page ->
             val safeCount = realPageCount.coerceAtLeast(1)
             val profileIndex = (page % safeCount).coerceIn(0, (profiles.size - 1).coerceAtLeast(0))
             val pageProfile = profiles.getOrNull(profileIndex) ?: return@HorizontalPager
@@ -201,10 +213,10 @@ fun AppsPanel(
                                                     // consume trailing events at top so collapsing requires a new scroll roll
                                                     change.consume()
                                                     if (isNewRoll) {
-                                                        val inLandscape = uiState.value.isLandscape && !uiState.value.isOnFullscreenVideo
+                                                        val isDoubleLayout = uiState.value.layoutMode == LayoutMode.DOUBLE && !uiState.value.isOnFullscreenVideo
                                                         viewModel.updateUI {
                                                             it.copy(
-                                                                isOptionsPanelVisible = if (inLandscape) it.isOptionsPanelVisible else true,
+                                                                isOptionsPanelVisible = if (isDoubleLayout) it.isOptionsPanelVisible else true,
                                                                 isAppsPanelVisible = false
                                                             )
                                                         }
@@ -584,6 +596,7 @@ fun AppsPanel(
                     }
                 }
             }
+        }
         }
 
     }

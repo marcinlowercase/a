@@ -26,6 +26,8 @@ data class BrowserSettings(
     val floatCornerRadius: Float,
     val splitCornerRadius: Float,
     val hardwareCornerRadius: Float,
+    val displayCornerRadii: Map<String, Float> = emptyMap(),
+    val configuredCornerRadiusKeys: Set<String> = emptySet(),
     val defaultUrl: String,
     val animationSpeed: Float,
     val singleLineHeight: Float,
@@ -104,23 +106,36 @@ data class BrowserSettings(
         return singleLineHeight - (padding * layer* 2)
     }
 
-    fun getMaxListHeight(mode: WindowMode, isLandscape: Boolean = false): Float {
-        return if (mode == WindowMode.SPLIT || isLandscape) minOf(maxListHeight, 1.0f) else maxListHeight
+    fun getMaxListHeight(
+        mode: WindowMode,
+        isDoubleLayout: Boolean = false,
+        ignoreSplitClamp: Boolean = false
+    ): Float {
+        return if ((mode == WindowMode.SPLIT && !ignoreSplitClamp) || isDoubleLayout) {
+            minOf(maxListHeight, 1.0f)
+        } else {
+            maxListHeight
+        }
     }
-    fun getAppsListHeight(mode: WindowMode, isLandscape: Boolean = false): Float {
+    fun getAppsListHeight(
+        mode: WindowMode,
+        isDoubleLayout: Boolean = false,
+        ignoreSplitClamp: Boolean = false
+    ): Float {
         return when {
-            mode == WindowMode.SPLIT -> 1.0f
-            isLandscape -> 2.0f
+            mode == WindowMode.SPLIT && !ignoreSplitClamp -> 1.0f
+            isDoubleLayout -> 2.0f
             else -> maxListHeight
         }
     }
     fun maxContainerSizeForLayer(
         layer: Int,
         mode: WindowMode = WindowMode.FULLSCREEN,
-        isLandscape: Boolean = false,
-        listHeightOverride: Float? = null
+        isDoubleLayout: Boolean = false,
+        listHeightOverride: Float? = null,
+        ignoreSplitClamp: Boolean = false
     ): Float {
-        val listHeight = listHeightOverride ?: getMaxListHeight(mode, isLandscape)
+        val listHeight = listHeightOverride ?: getMaxListHeight(mode, isDoubleLayout, ignoreSplitClamp)
         val fullyDisplayRow = round(listHeight)
         val numberOfPaddings = fullyDisplayRow + if (ceil(listHeight) > listHeight) 2 else 1
 
@@ -144,10 +159,24 @@ data class BrowserSettings(
     fun isMaterialYou() : Boolean {
         return isEnabledMaterialYou && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     }
-    fun isFirstLoadForMode(mode: WindowMode): Boolean = when (mode) {
-        WindowMode.FULLSCREEN -> isFirstAppLoad
-        WindowMode.SPLIT -> isFirstSplitLoad
-        WindowMode.FLOAT -> isFirstFloatLoad
+    fun isFirstLoadForMode(mode: WindowMode): Boolean = isFirstLoadFor(0, mode)
+
+    fun isFirstLoadFor(displayId: Int, mode: WindowMode): Boolean {
+        return cornerRadiusKey(displayId, mode) !in configuredCornerRadiusKeys
+    }
+
+    fun cornerRadiusFor(displayId: Int, mode: WindowMode): Float {
+        val key = cornerRadiusKey(displayId, mode)
+        return displayCornerRadii[key] ?: when {
+            displayId == 0 && mode == WindowMode.FULLSCREEN -> hardwareCornerRadius
+            displayId == 0 && mode == WindowMode.SPLIT -> splitCornerRadius
+            displayId == 0 && mode == WindowMode.FLOAT -> floatCornerRadius
+            else -> 0f
+        }
+    }
+
+    companion object {
+        fun cornerRadiusKey(displayId: Int, mode: WindowMode): String = "$displayId:${mode.name}"
     }
 
     fun currentSharpMode(): SharpMode = SharpMode.entries.getOrElse(sharpMode) { SharpMode.ROUND }

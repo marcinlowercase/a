@@ -1,8 +1,14 @@
 package marcinlowercase.a.core.function
 
 import android.app.Activity
+import android.content.Context
+import android.content.res.Configuration
 import android.os.Build
 import android.util.Log
+import android.view.Display
+import android.view.InputDevice
+import marcinlowercase.a.core.enum_class.LayoutMode
+import marcinlowercase.a.core.enum_class.WindowMode
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -36,8 +42,10 @@ import android.database.ContentObserver
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import androidx.compose.foundation.pager.PageSize
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.unit.Density
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -230,9 +238,29 @@ fun formatArgbToCss(argb: String): String {
 }
 
 fun isBubbleMode(activity: Activity?): Boolean {
-    if (activity == null || !activity.isInMultiWindowMode || activity.isInPictureInPictureMode) return false
+    return resolveWindowMode(activity) == WindowMode.FLOAT
+}
 
-    // 1. Check for Freeform/Floating Window Mode (Works on HyperOS, MIUI, One UI)
+fun getCurrentDisplayId(activity: Activity?): Int {
+    if (activity == null) return Display.DEFAULT_DISPLAY
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        activity.display?.displayId ?: Display.DEFAULT_DISPLAY
+    } else {
+        @Suppress("DEPRECATION")
+        activity.windowManager?.defaultDisplay?.displayId ?: Display.DEFAULT_DISPLAY
+    }
+}
+
+fun isExternalDisplay(activity: Activity?): Boolean {
+    return getCurrentDisplayId(activity) != Display.DEFAULT_DISPLAY
+}
+
+fun resolveWindowMode(activity: Activity?): WindowMode {
+    if (activity == null || !activity.isInMultiWindowMode || activity.isInPictureInPictureMode) {
+        return WindowMode.FULLSCREEN
+    }
+
+    // check freeform or pip windowing mode (works on HyperOS, MIUI, One UI, and Android desktop)
     try {
         val config = activity.resources.configuration
         val getWindowConfig = config.javaClass.getMethod("getWindowConfiguration")
@@ -241,26 +269,80 @@ fun isBubbleMode(activity: Activity?): Boolean {
         val mode = getWindowingMode?.invoke(windowConfig) as? Int
 
         Log.i("mrcHello", "mode $mode")
-        Log.i("mrcHello", "")
         // ignore pinned pip windowing mode even before isInPictureInPictureMode flips
-        if (mode == 2) return false
-        // freeform floating window mode
-        if (mode == 5) return true
+        if (mode == 2) return WindowMode.FULLSCREEN
+        if (mode == 5) {
+            // treat maximized freeform desktop windows as fullscreen for that display
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val wm = activity.windowManager
+                val windowBounds = wm.currentWindowMetrics.bounds
+                val displayBounds = wm.maximumWindowMetrics.bounds
+                val fillsDisplay = displayBounds.width() > 0 &&
+                    displayBounds.height() > 0 &&
+                    windowBounds.width() >= displayBounds.width() * 0.95f &&
+                    windowBounds.height() >= displayBounds.height() * 0.95f
+                return if (fillsDisplay) WindowMode.FULLSCREEN else WindowMode.FLOAT
+            }
+            return WindowMode.FLOAT
+        }
     } catch (_: Exception) {
-        // Fallback if reflection fails
+        // fallback if reflection fails
     }
 
-    // 2. Fallback for Stock Android / Pixel Bubbles
+    // fallback for stock Android and Pixel bubbles
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         val wm = activity.windowManager
         val windowBounds = wm.currentWindowMetrics.bounds
         val displayBounds = wm.maximumWindowMetrics.bounds
 
-        return windowBounds.width() < displayBounds.width() &&
-                windowBounds.height() < displayBounds.height()
+        if (windowBounds.width() < displayBounds.width() &&
+            windowBounds.height() < displayBounds.height()
+        ) {
+            return WindowMode.FLOAT
+        }
     }
 
-    return false
+    return WindowMode.SPLIT
+}
+
+fun computeLayoutMode(windowWidthDp: Int, windowHeightDp: Int): LayoutMode {
+    return when {
+        windowWidthDp >= 1024 && windowHeightDp >= 600 -> LayoutMode.FLOATING
+        windowWidthDp >= 600 -> LayoutMode.DOUBLE
+        else -> LayoutMode.SINGLE
+    }
+}
+
+fun hasPhysicalKeyboardConnected(context: Context): Boolean {
+    val config = context.resources.configuration
+    if (config.keyboard == Configuration.KEYBOARD_QWERTY &&
+        config.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+    ) {
+        return true
+    }
+    return try {
+        InputDevice.getDeviceIds().any { id ->
+            val device = InputDevice.getDevice(id) ?: return@any false
+            device.isEnabled &&
+                !device.isVirtual &&
+                device.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC &&
+                (device.sources and InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD
+        }
+    } catch (_: Exception) {
+        false
+    }
+}
+
+fun shouldUseFullscreenTextInput(windowHeightDp: Int, hasPhysicalKeyboard: Boolean): Boolean {
+    return windowHeightDp in 1 until 520 && !hasPhysicalKeyboard
+}
+
+// prevent infinite pager measure loops when transient resize constraints hit 0px
+val SafeFillPageSize = object : PageSize {
+    override fun Density.calculateMainAxisPageSize(
+        availableSpace: Int,
+        pageSpacing: Int
+    ): Int = availableSpace.coerceAtLeast(1)
 }
 
 fun parseHexColorOrNull(hex: String?): Color? {

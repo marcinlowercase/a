@@ -6,6 +6,7 @@ import android.content.Context
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import androidx.compose.ui.geometry.Offset
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -78,6 +79,9 @@ class KeyboardShortcutManager(private val context: Context) {
             cancelActiveLeftPointer = false
             return MouseTouchResult.PASS_THROUGH
         }
+        if (ev.actionMasked != MotionEvent.ACTION_CANCEL) {
+            viewModel.lastMousePosition.value = Offset(ev.x, ev.y)
+        }
 
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -124,6 +128,9 @@ class KeyboardShortcutManager(private val context: Context) {
     fun handleGenericMotionEvent(ev: MotionEvent, viewModel: BrowserViewModel): MouseTouchResult {
         val isMouse = ev.isFromSource(InputDevice.SOURCE_MOUSE) ||
                 (ev.pointerCount > 0 && ev.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE)
+        if (isMouse && ev.actionMasked != MotionEvent.ACTION_CANCEL && ev.actionMasked != MotionEvent.ACTION_HOVER_EXIT) {
+            viewModel.lastMousePosition.value = Offset(ev.x, ev.y)
+        }
         if (!isMouse || !isLeftMouseDown || cancelActiveLeftPointer || !canShowBottomPanelWithMouse(viewModel)) {
             return MouseTouchResult.PASS_THROUGH
         }
@@ -203,7 +210,11 @@ class KeyboardShortcutManager(private val context: Context) {
                                     uiState.appState == AppState.REGULAR &&
                                     !uiState.isBottomPanelVisible
                                 ) {
-                                    executeShortcut(BrowserShortcut.SHOW_BOTTOM_PANEL, viewModel)
+                                    executeShortcut(
+                                        BrowserShortcut.SHOW_BOTTOM_PANEL,
+                                        viewModel,
+                                        anchorToCursor = true
+                                    )
                                 }
                             } else {
                                 lastCleanShiftTapMs = now
@@ -362,7 +373,11 @@ class KeyboardShortcutManager(private val context: Context) {
         return true
     }
 
-    private fun executeShortcut(shortcut: BrowserShortcut, viewModel: BrowserViewModel) {
+    private fun executeShortcut(
+        shortcut: BrowserShortcut,
+        viewModel: BrowserViewModel,
+        anchorToCursor: Boolean = false
+    ) {
         val uiState = viewModel.uiState.value
         when (shortcut) {
             BrowserShortcut.COPY_URL -> {
@@ -386,13 +401,16 @@ class KeyboardShortcutManager(private val context: Context) {
                 if (uiState.isFocusOnUrlTextField || viewModel.landscapeInputSession.value != null) {
                     _shortcutEvents.tryEmit(BrowserShortcut.FOCUS_OR_EDIT_URL)
                 } else if (!uiState.isPinningApp && !uiState.isCreatingProfile && !uiState.isRenamingProfile) {
+                    if (!uiState.isBottomPanelVisible) {
+                        viewModel.bottomPanelCursorAnchor.value = null
+                    }
                     _pendingUrlFocusAction.value = UrlFocusAction.SELECT_ALL
                     viewModel.updateUI {
                         it.copy(
                             isFindInPageVisible = false,
                             isUrlBarVisible = true,
                             isBottomPanelVisible = true,
-                            isUrlOverlayBoxVisible = uiState.isLandscape && !uiState.isOnFullscreenVideo
+                            isUrlOverlayBoxVisible = uiState.useFullscreenTextInput
                         )
                     }
                 }
@@ -422,6 +440,9 @@ class KeyboardShortcutManager(private val context: Context) {
                     }
                     _shortcutEvents.tryEmit(BrowserShortcut.NEW_TAB)
                 } else {
+                    if (!uiState.isBottomPanelVisible) {
+                        viewModel.bottomPanelCursorAnchor.value = null
+                    }
                     _pendingUrlFocusAction.value = UrlFocusAction.EMPTY
                     viewModel.updateUI {
                         it.copy(
@@ -431,7 +452,7 @@ class KeyboardShortcutManager(private val context: Context) {
                             isFindInPageVisible = false,
                             isUrlBarVisible = true,
                             isBottomPanelVisible = true,
-                            isUrlOverlayBoxVisible = uiState.isLandscape && !uiState.isOnFullscreenVideo
+                            isUrlOverlayBoxVisible = uiState.useFullscreenTextInput
                         )
                     }
                 }
@@ -516,6 +537,9 @@ class KeyboardShortcutManager(private val context: Context) {
             }
 
             BrowserShortcut.OPEN_DOWNLOADS -> {
+                if (!uiState.isBottomPanelVisible) {
+                    viewModel.bottomPanelCursorAnchor.value = null
+                }
                 val wasTextFocused = uiState.isFocusOnUrlTextField || uiState.isFocusOnIconUrlTextField
                 _pendingUrlFocusAction.value = null
                 _isPendingNewTab.value = false
@@ -547,6 +571,9 @@ class KeyboardShortcutManager(private val context: Context) {
             }
 
             BrowserShortcut.OPEN_FIND_IN_PAGE -> {
+                if (!uiState.isBottomPanelVisible) {
+                    viewModel.bottomPanelCursorAnchor.value = null
+                }
                 _isPendingNewTab.value = false
                 val isAlreadyFocused = uiState.isFocusOnUrlTextField || viewModel.landscapeInputSession.value != null
                 if (!isAlreadyFocused) {
@@ -578,6 +605,11 @@ class KeyboardShortcutManager(private val context: Context) {
             }
 
             BrowserShortcut.SHOW_BOTTOM_PANEL -> {
+                viewModel.bottomPanelCursorAnchor.value = if (anchorToCursor) {
+                    viewModel.lastMousePosition.value
+                } else {
+                    null
+                }
                 viewModel.updateUI {
                     it.copy(
                         isUrlBarVisible = true,
