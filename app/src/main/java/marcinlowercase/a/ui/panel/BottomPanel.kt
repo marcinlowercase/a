@@ -44,7 +44,6 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -52,7 +51,6 @@ import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -332,6 +330,7 @@ fun BottomPanel(
             }.any { opt ->
                 if (uiState.value.windowMode != WindowMode.FULLSCREEN && opt == BrowserOption.FULLSCREEN) return@any false
                 if ((uiState.value.isExternalDisplay || uiState.value.layoutMode == LayoutMode.FLOATING) && opt == BrowserOption.ROTATE) return@any false
+                if (opt == BrowserOption.MOVE_PANEL && !(uiState.value.layoutMode == LayoutMode.FLOATING && !uiState.value.isOnFullscreenVideo)) return@any false
                 if (settings.value.cornerRadiusForLayer(0) == 0f && opt == BrowserOption.SHARP_MODE) return@any false
                 viewModel.isSortingButtons.value || !viewModel.isOptionHidden(opt, settings.value)
             }
@@ -1869,7 +1868,6 @@ fun BottomPanel(
                         }
                     }
 
-                    val urlBarCoordsRef = remember { mutableStateOf<LayoutCoordinates?>(null) }
                     val isNonUrlTextInput = uiState.value.isFindInPageVisible ||
                         uiState.value.isPinningApp ||
                         uiState.value.isCreatingProfile ||
@@ -1882,11 +1880,6 @@ fun BottomPanel(
                                 overrideDescendants = !isNonUrlTextInput
                             )
                             .then(urlBarModifier)
-                            .onGloballyPositioned { coords ->
-                                if (coords.isAttached) {
-                                    urlBarCoordsRef.value = coords
-                                }
-                            }
                             .onSizeChanged { size ->
                                 if (isFloatingLayout && size.height > 0) {
                                     val h = size.height.toFloat()
@@ -2132,37 +2125,6 @@ fun BottomPanel(
                                         val horizontalDragThreshold = 40.dp.toPx()
                                         val verticalCancelThreshold = -28.dp.toPx()
                                         var movedBeforeLongPress = false
-                                        var isMovingFloatingPanel = false
-                                        var startWinPos = Offset.Zero
-                                        var startPanelLeftWin = 0f
-                                        var startPanelBottomWin = 0f
-                                        val downWinPos = urlBarCoordsRef.value?.takeIf { it.isAttached }?.localToWindow(down.position)
-
-                                        fun updateFloatingDragPosition(localPos: Offset) {
-                                            val curWinPos = urlBarCoordsRef.value?.takeIf { it.isAttached }?.localToWindow(localPos) ?: return
-                                            val delta = curWinPos - startWinPos
-                                            val bounds = viewModel.floatingContainerBoundsWin
-                                            val rawLeft = startPanelLeftWin + delta.x
-                                            val rawBottom = startPanelBottomWin + delta.y
-                                            val clampedLeft = if (bounds.width > 0f) {
-                                                val maxLeft = (bounds.right - viewModel.floatingPanelPlacedWidthPx).coerceAtLeast(bounds.left)
-                                                rawLeft.coerceIn(bounds.left, maxLeft)
-                                            } else {
-                                                rawLeft
-                                            }
-                                            val clampedBottom = if (bounds.height > 0f) {
-                                                val maxBottom = if (viewModel.floatingContainerMaxBottomWinPx > bounds.top) {
-                                                    viewModel.floatingContainerMaxBottomWinPx
-                                                } else {
-                                                    bounds.bottom
-                                                }
-                                                val minBottom = (bounds.top + viewModel.floatingPanelPlacedHeightPx).coerceAtMost(maxBottom)
-                                                rawBottom.coerceIn(minBottom, maxBottom)
-                                            } else {
-                                                rawBottom
-                                            }
-                                            viewModel.floatingDragAnchor.value = Offset(clampedLeft, clampedBottom)
-                                        }
 
                                         while (true) {
                                             val pass = if (isLongPressActive) PointerEventPass.Initial else PointerEventPass.Main
@@ -2201,9 +2163,6 @@ fun BottomPanel(
                                                     previousAction = newAction
                                                 }
                                                 setActiveNavAction(newAction)
-                                            } else if (isMovingFloatingPanel) {
-                                                change.consume()
-                                                updateFloatingDragPosition(change.position)
                                             } else {
                                                 val totalDist = kotlin.math.hypot(
                                                     (change.position.x - down.position.x).toDouble(),
@@ -2212,25 +2171,14 @@ fun BottomPanel(
                                                 if (totalDist > viewConfiguration.touchSlop) {
                                                     movedBeforeLongPress = true
                                                     longPressJob.cancel()
-                                                    if (currentIsFloatingLayout && viewModel.floatingPanelPlacedWidthPx > 0f) {
-                                                        isMovingFloatingPanel = true
-                                                        startWinPos = downWinPos
-                                                            ?: urlBarCoordsRef.value?.takeIf { it.isAttached }?.localToWindow(down.position)
-                                                            ?: down.position
-                                                        startPanelLeftWin = viewModel.floatingPanelPlacedLeftWinPx
-                                                        startPanelBottomWin = viewModel.floatingPanelPlacedBottomWinPx
-                                                        change.consume()
-                                                        updateFloatingDragPosition(change.position)
-                                                    } else {
-                                                        break
-                                                    }
+                                                    break
                                                 }
                                             }
                                         }
 
                                         if (isLongPressActive) {
                                             currentNavigateWebView()
-                                        } else if (!isMovingFloatingPanel) {
+                                        } else {
                                             if (longPressJob.isActive) {
                                                 longPressJob.cancel()
                                             }

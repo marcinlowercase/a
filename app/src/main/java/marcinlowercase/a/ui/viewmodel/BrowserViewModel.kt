@@ -629,9 +629,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             .filter { it.isNotBlank() }
             .toSet()
 
+        // place move panel button first in options panel by default for existing installs
+        val finalOptionsOrder = if (BrowserOption.MOVE_PANEL.name !in allSavedTokens) {
+            if (rawOptionsOrder.isBlank()) BrowserOption.MOVE_PANEL.name
+            else "${BrowserOption.MOVE_PANEL.name},$rawOptionsOrder"
+        } else {
+            rawOptionsOrder
+        }
+
         val missingTokens = BrowserOption.entries
             .map { it.name }
-            .filter { it !in allSavedTokens }
+            .filter { it !in allSavedTokens && it != BrowserOption.MOVE_PANEL.name }
 
         val finalSettingsOrder = if (missingTokens.isNotEmpty()) {
             val updated = rawSettingsOrder.split(",").filter { it.isNotBlank() }.toMutableList()
@@ -729,7 +737,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             highlightColor = prefsToUse.getInt("highlight_color", d.HIGHLIGHT_COLOR),
             isAdBlockEnabled = prefsToUse.getBoolean("is_ad_block_enabled", d.IS_AD_BLOCK_ENABLED),
             isDesktopMode = prefsToUse.getBoolean("is_desktop_mode", d.IS_DESKTOP_MODE),
-            optionsOrder = rawOptionsOrder,
+            optionsOrder = finalOptionsOrder,
             settingsOrder = finalSettingsOrder,
             hiddenOptions = prefsToUse.getString("hidden_options", d.HIDDEN_OPTIONS)
                 ?: d.HIDDEN_OPTIONS,
@@ -3359,6 +3367,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     var floatingPanelPlacedHeightPx: Float = 0f
     var floatingContainerBoundsWin: androidx.compose.ui.geometry.Rect = androidx.compose.ui.geometry.Rect.Zero
     var floatingContainerMaxBottomWinPx: Float = 0f
+    var floatingMoveHandleRectWin: androidx.compose.ui.geometry.Rect? = null
     val floatingUrlBarHeightPx = mutableFloatStateOf(0f)
     private val pointerIconOverlayRects = HashMap<String, androidx.compose.ui.geometry.Rect>()
 

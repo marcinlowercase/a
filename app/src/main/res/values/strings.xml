@@ -33,6 +33,7 @@
 
 
     <!-- Content Descriptions & Options -->
+    <string name="desc_move_panel">move panel</string>
     <string name="desc_tabs_panel">tabs panel</string>
     <string name="desc_find_in_page">find in page</string>
     <string name="desc_download_panel">download panel</string>

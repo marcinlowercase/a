@@ -5658,36 +5658,32 @@ fun BrowserScreen(
                                             settings.backSquareY < 0.5f -> FloatingPanelAnchor.TOP
                                             else -> FloatingPanelAnchor.BOTTOM
                                         }
-                                        val anchorTop = settings.backSquareY < 0.5f
-
-                                        if (anchorTop) {
-                                            // anchor top edge of inner panel to top edge of back square
-                                            val panelTopPx = (bsTopPx - padPx).coerceAtLeast(0f)
-                                            maxInnerHeightDp = with(density) {
-                                                (containerH - imeOverlapPx - panelTopPx - (padPx * 2)).coerceAtLeast(120f).toDp()
-                                            }
-                                            floatingModifier = Modifier
-                                                .align(Alignment.TopStart)
-                                                .padding(
-                                                    start = with(density) { panelStartPx.toDp() },
-                                                    top = with(density) { panelTopPx.toDp() }
-                                                )
-                                                .width(with(density) { panelOuterWidthPx.toDp() })
-                                        } else {
-                                            // anchor bottom edge of inner panel to bottom edge of back square
-                                            val baseBottomOffsetPx = (containerH - bsBottomPx - padPx).coerceAtLeast(0f)
-                                            val effectiveBottomOffsetPx = maxOf(baseBottomOffsetPx, imeOverlapPx)
-                                            maxInnerHeightDp = with(density) {
-                                                (containerH - effectiveBottomOffsetPx - (padPx * 2)).coerceAtLeast(120f).toDp()
-                                            }
-                                            floatingModifier = Modifier
-                                                .align(Alignment.BottomStart)
-                                                .padding(
-                                                    start = with(density) { panelStartPx.toDp() },
-                                                    bottom = with(density) { effectiveBottomOffsetPx.toDp() }
-                                                )
-                                                .width(with(density) { panelOuterWidthPx.toDp() })
+                                        // always align bottom edge of inner panel to bottom edge of back square and clamp to screen bounds
+                                        maxInnerHeightDp = with(density) {
+                                            (maxAvailableHeightPx - (padPx * 2)).coerceAtLeast(0f).toDp()
                                         }
+                                        floatingModifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .layout { measurable, constraints ->
+                                                val panelW = panelOuterWidthPx.roundToInt().coerceIn(0, constraints.maxWidth)
+                                                val maxH = maxAvailableHeightPx.roundToInt().coerceIn(0, constraints.maxHeight)
+                                                val placeable = measurable.measure(
+                                                    constraints.copy(
+                                                        minWidth = panelW,
+                                                        maxWidth = panelW,
+                                                        minHeight = 0,
+                                                        maxHeight = maxH
+                                                    )
+                                                )
+                                                val desiredBottomPx = (bsBottomPx + padPx).coerceIn(0f, maxH.toFloat())
+                                                val clampedTopPx = (desiredBottomPx - placeable.height)
+                                                    .coerceIn(0f, (maxH - placeable.height).coerceAtLeast(0).toFloat())
+                                                val x = panelStartPx.roundToInt()
+                                                    .coerceIn(0, (constraints.maxWidth - placeable.width).coerceAtLeast(0))
+                                                layout(constraints.maxWidth, constraints.maxHeight) {
+                                                    placeable.place(x, clampedTopPx.roundToInt())
+                                                }
+                                            }
                                     }
 
                                     renderBottomPanel(floatingModifier, 0.dp, maxInnerHeightDp, floatingAnchor)

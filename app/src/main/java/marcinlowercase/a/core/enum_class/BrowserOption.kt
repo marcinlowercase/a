@@ -7,7 +7,8 @@ enum class OptionType {
 }
 
 enum class BrowserOption(val type: OptionType) {
-    // Options Panel Exclusives
+    // options panel exclusives
+    MOVE_PANEL(OptionType.OPENS_PANEL),
     TABS_PANEL(OptionType.OPENS_PANEL),
     FIND_IN_PAGE(OptionType.OPENS_PANEL),
     DOWNLOAD_PANEL(OptionType.OPENS_PANEL),

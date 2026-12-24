@@ -573,15 +573,22 @@ fun rememberIsStudioKeyboard(): Boolean {
 
 fun Modifier.mouseHorizontalPagerScroll(
     pagerState: PagerState,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    isBlockedAt: ((winPos: Offset) -> Boolean)? = null
 ): Modifier = composed {
     if (!enabled) return@composed this
     val scope = rememberCoroutineScope()
     var lastScrollTimeMs by remember { mutableLongStateOf(0L) }
+    var pagerCoords by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
+    val currentIsBlockedAt by rememberUpdatedState(isBlockedAt)
     val flingVelocityPx = with(LocalDensity.current) { 400.dp.toPx() }
     val touchSlop = LocalViewConfiguration.current.touchSlop
 
-    this.pointerInput(pagerState) {
+    this
+        .onGloballyPositioned { coords ->
+            pagerCoords = if (coords.isAttached) coords else null
+        }
+        .pointerInput(pagerState) {
         awaitPointerEventScope {
             val velocityTracker = VelocityTracker()
             var activePointerId: PointerId? = null
@@ -654,6 +661,10 @@ fun Modifier.mouseHorizontalPagerScroll(
                                 !event.buttons.isSecondaryPressed &&
                                 !change.isConsumed
                             ) {
+                                val winPos = pagerCoords?.takeIf { it.isAttached }?.localToWindow(change.position)
+                                if (winPos != null && currentIsBlockedAt?.invoke(winPos) == true) {
+                                    continue
+                                }
                                 activePointerId = change.id
                                 startPosition = change.position
                                 isDragging = false

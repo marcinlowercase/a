@@ -41,7 +41,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -49,7 +52,19 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import kotlinx.coroutines.launch
+import marcinlowercase.a.core.function.buttonSettingsForLayer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -168,7 +183,13 @@ fun rememberBrowserOptionsRegistry(
         domainSharpMode
     ) {
         mapOf(
-            // --- Options Panel Exclusives ---
+            // options panel exclusives
+            BrowserOption.MOVE_PANEL to OptionItem(
+                id = BrowserOption.MOVE_PANEL,
+                iconRes = R.drawable.ic_drag_indicator,
+                contentDescription = R.string.desc_move_panel,
+                enabled = true
+            ) {},
             BrowserOption.TABS_PANEL to OptionItem(
                 id = BrowserOption.TABS_PANEL,
                 iconRes = R.drawable.ic_tabs,
@@ -607,9 +628,11 @@ fun OptionsPanel(
             }
         }
 
+    val isFloatingLayout = uiState.value.layoutMode == LayoutMode.FLOATING && !uiState.value.isOnFullscreenVideo
     val displayOptions = currentOrderIds.filter { opt ->
         if (uiState.value.windowMode != WindowMode.FULLSCREEN && opt == BrowserOption.FULLSCREEN) return@filter false
         if ((uiState.value.isExternalDisplay || uiState.value.layoutMode == LayoutMode.FLOATING) && opt == BrowserOption.ROTATE) return@filter false
+        if (opt == BrowserOption.MOVE_PANEL && !isFloatingLayout) return@filter false
         if (settings.value.cornerRadiusForLayer(0) == 0f && opt == BrowserOption.SHARP_MODE) return@filter false
         viewModel.isSortingButtons.value || !viewModel.isOptionHidden(opt, settings.value)
     }.mapNotNull { registry[it] }
@@ -738,7 +761,13 @@ fun OptionsPanel(
                 pageSize = SafeFillPageSize,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .mouseHorizontalPagerScroll(pagerState, enabled = realPageCount > 1),
+                    .mouseHorizontalPagerScroll(
+                        pagerState,
+                        enabled = realPageCount > 1,
+                        isBlockedAt = { winPos ->
+                            viewModel.floatingMoveHandleRectWin?.contains(winPos) == true
+                        }
+                    ),
                 userScrollEnabled = realPageCount > 1
             ) { pageIndex ->
                 val actualPageIndex = if (realPageCount > 0) pageIndex % realPageCount else 0
@@ -778,22 +807,32 @@ fun OptionsPanel(
                                     shape = RoundedCornerShape(settings.value.cornerRadiusForLayer(2).dp)
                                 )
                         ) {
-                            CustomIconButton(
-                                layer = 2,
-                                modifier = Modifier.fillMaxSize(),
-                                onTap = {
-                                    if (viewModel.isSortingButtons.value) {
-                                        viewModel.inspectingOption.value = option.id
-                                        viewModel.updateUI { it.copy(isAppsPanelVisible = true) }
-                                    } else {
-                                        if (!pagerState.isScrollInProgress) option.onClick()
-                                    }
-                                },
-                                textIcon = option.textIcon,
-                                buttonDescription = stringResource(option.contentDescription),
-                                painterId = option.iconRes,
-                                isWhite = option.enabled
-                            )
+                            if (option.id == BrowserOption.MOVE_PANEL && isFloatingLayout && !viewModel.isSortingButtons.value) {
+                                FloatingMovePanelButton(
+                                    modifier = Modifier.fillMaxSize(),
+                                    layer = 2,
+                                    iconRes = option.iconRes,
+                                    buttonDescription = stringResource(option.contentDescription),
+                                    isOptionsOpen = uiState.value.isOptionsPanelVisible
+                                )
+                            } else {
+                                CustomIconButton(
+                                    layer = 2,
+                                    modifier = Modifier.fillMaxSize(),
+                                    onTap = {
+                                        if (viewModel.isSortingButtons.value) {
+                                            viewModel.inspectingOption.value = option.id
+                                            viewModel.updateUI { it.copy(isAppsPanelVisible = true) }
+                                        } else {
+                                            if (!pagerState.isScrollInProgress) option.onClick()
+                                        }
+                                    },
+                                    textIcon = option.textIcon,
+                                    buttonDescription = stringResource(option.contentDescription),
+                                    painterId = option.iconRes,
+                                    isWhite = option.enabled
+                                )
+                            }
                         }
                     }
 
@@ -945,6 +984,7 @@ fun SettingsPanel(
     val displayOptions = currentOrderIds.filter { opt ->
         if (uiState.value.windowMode != WindowMode.FULLSCREEN && opt == BrowserOption.FULLSCREEN) return@filter false
         if ((uiState.value.isExternalDisplay || uiState.value.layoutMode == LayoutMode.FLOATING) && opt == BrowserOption.ROTATE) return@filter false
+        if (opt == BrowserOption.MOVE_PANEL && !(uiState.value.layoutMode == LayoutMode.FLOATING && !uiState.value.isOnFullscreenVideo)) return@filter false
         if (settings.value.cornerRadiusForLayer(0) == 0f && opt == BrowserOption.SHARP_MODE) return@filter false
         viewModel.isSortingButtons.value || !viewModel.isOptionHidden(opt, settings.value)
     }.mapNotNull { registry[it] }
@@ -1741,5 +1781,148 @@ fun OptionsPanelWrapper(
         layout(placeable.width, currentHeight) {
             placeable.place(0, 0)
         }
+    }
+}
+
+@Composable
+private fun FloatingMovePanelButton(
+    modifier: Modifier = Modifier,
+    layer: Int,
+    iconRes: Int,
+    buttonDescription: String,
+    isOptionsOpen: Boolean,
+) {
+    val viewModel = LocalBrowserViewModel.current
+    val settings = viewModel.browserSettings.collectAsState()
+    val coroutineScope = rememberCoroutineScope()
+    val currentIsOptionsOpen by rememberUpdatedState(isOptionsOpen)
+    val handleCoordsRef = remember { mutableStateOf<LayoutCoordinates?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            viewModel.floatingMoveHandleRectWin = null
+        }
+    }
+
+    LaunchedEffect(isOptionsOpen) {
+        if (isOptionsOpen) {
+            viewModel.floatingMoveHandleRectWin =
+                handleCoordsRef.value?.takeIf { it.isAttached }?.boundsInWindow()
+        } else {
+            viewModel.floatingMoveHandleRectWin = null
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .height(settings.value.heightForLayer(layer).dp)
+            .buttonSettingsForLayer(
+                layer = layer,
+                browserSettings = settings.value,
+                backgroundColor = MaterialTheme.colorScheme.secondaryContainer
+            )
+            .pointerHoverIcon(PointerIcon.Hand)
+            .onGloballyPositioned { coords ->
+                if (coords.isAttached) {
+                    handleCoordsRef.value = coords
+                    if (currentIsOptionsOpen) {
+                        viewModel.floatingMoveHandleRectWin = coords.boundsInWindow()
+                    }
+                } else {
+                    handleCoordsRef.value = null
+                    viewModel.floatingMoveHandleRectWin = null
+                }
+            }
+            .pointerInput(buttonDescription) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (down.type == PointerType.Mouse && !currentEvent.buttons.isPrimaryPressed) {
+                        return@awaitEachGesture
+                    }
+                    down.consume()
+
+                    val startWinPos = handleCoordsRef.value
+                        ?.takeIf { it.isAttached }
+                        ?.localToWindow(down.position)
+                        ?: down.position
+                    val startPanelLeftWin = viewModel.floatingPanelPlacedLeftWinPx
+                    val startPanelBottomWin = viewModel.floatingPanelPlacedBottomWinPx
+
+                    val longPressJob = coroutineScope.launch {
+                        delay(viewConfiguration.longPressTimeoutMillis.milliseconds)
+                        viewModel.descriptionContent.value = buttonDescription
+                    }
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                                ?: event.changes.firstOrNull()
+                            if (change == null || !change.pressed) {
+                                break
+                            }
+                            change.consume()
+
+                            val totalDist = kotlin.math.hypot(
+                                (change.position.x - down.position.x).toDouble(),
+                                (change.position.y - down.position.y).toDouble()
+                            )
+                            if (totalDist > viewConfiguration.touchSlop) {
+                                if (longPressJob.isActive) {
+                                    longPressJob.cancel()
+                                }
+                                if (viewModel.descriptionContent.value == buttonDescription) {
+                                    viewModel.descriptionContent.value = ""
+                                }
+                            }
+
+                            if (viewModel.floatingPanelPlacedWidthPx > 0f) {
+                                val curWinPos = handleCoordsRef.value
+                                    ?.takeIf { it.isAttached }
+                                    ?.localToWindow(change.position)
+                                    ?: continue
+                                val delta = curWinPos - startWinPos
+                                val bounds = viewModel.floatingContainerBoundsWin
+                                val rawLeft = startPanelLeftWin + delta.x
+                                val rawBottom = startPanelBottomWin + delta.y
+                                val clampedLeft = if (bounds.width > 0f) {
+                                    val maxLeft = (bounds.right - viewModel.floatingPanelPlacedWidthPx)
+                                        .coerceAtLeast(bounds.left)
+                                    rawLeft.coerceIn(bounds.left, maxLeft)
+                                } else {
+                                    rawLeft
+                                }
+                                val clampedBottom = if (bounds.height > 0f) {
+                                    val maxBottom = if (viewModel.floatingContainerMaxBottomWinPx > bounds.top) {
+                                        viewModel.floatingContainerMaxBottomWinPx
+                                    } else {
+                                        bounds.bottom
+                                    }
+                                    val minBottom = (bounds.top + viewModel.floatingPanelPlacedHeightPx)
+                                        .coerceAtMost(maxBottom)
+                                    rawBottom.coerceIn(minBottom, maxBottom)
+                                } else {
+                                    rawBottom
+                                }
+                                viewModel.floatingDragAnchor.value = Offset(clampedLeft, clampedBottom)
+                            }
+                        }
+                    } finally {
+                        if (longPressJob.isActive) {
+                            longPressJob.cancel()
+                        }
+                        if (viewModel.descriptionContent.value == buttonDescription) {
+                            viewModel.descriptionContent.value = ""
+                        }
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            painter = painterResource(id = iconRes),
+            contentDescription = buttonDescription,
+            tint = MaterialTheme.colorScheme.onSecondaryContainer
+        )
     }
 }
