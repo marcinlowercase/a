@@ -65,6 +65,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.tappableElement
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
@@ -1637,13 +1638,19 @@ fun BrowserScreen(
         } else {
             cutoutBottom
         }
+    val tappableBottom = WindowInsets.tappableElement.asPaddingValues().calculateBottomPadding()
+    val regularBottomInset = when {
+        uiState.value.isExternalDisplay && uiState.value.windowMode == WindowMode.FULLSCREEN -> 0.dp
+        uiState.value.isExternalDisplay -> tappableBottom
+        else -> innerPadding.calculateBottomPadding()
+    }
     val webViewBottomPaddingRegular = if (hasSharpBottomCorners) {
         maxOf(
             maxOf(cutoutBottom, settings.cornerRadiusForLayer(0).dp),
-            innerPadding.calculateBottomPadding()
+            regularBottomInset
         )
     } else {
-        innerPadding.calculateBottomPadding()
+        regularBottomInset
     }
     val webViewBottomPaddingNormalScreen = if (isEffectivelyFullscreen) {
         webViewBottomPaddingFullscreen
@@ -1712,7 +1719,7 @@ fun BrowserScreen(
         if (isEffectivelyFullscreen) {
             cutoutBottom
         } else {
-            innerPadding.calculateBottomPadding()
+            regularBottomInset
         }
     } else {
         if (isEffectivelyFullscreen) {
@@ -1761,7 +1768,7 @@ fun BrowserScreen(
         targetValue = when {
             uiState.value.isSettingCornerRadius || isPipMode -> 0.dp
             settings.isEnabledImmersiveWebview ->
-                if (isEffectivelyFullscreen) 0.dp else innerPadding.calculateBottomPadding()
+                if (isEffectivelyFullscreen) 0.dp else regularBottomInset
             else -> targetWebViewBottomPadding
         },
         animationSpec = paddingAnimationSpec,
