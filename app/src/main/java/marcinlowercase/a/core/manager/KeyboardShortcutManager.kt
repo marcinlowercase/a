@@ -280,7 +280,8 @@ class KeyboardShortcutManager(private val context: Context) {
     ): Boolean {
         if (shortcut == BrowserShortcut.DISMISS_URL_BAR ||
             shortcut == BrowserShortcut.OPEN_URL_IN_NEW_TAB ||
-            shortcut == BrowserShortcut.SHOW_BOTTOM_PANEL
+            shortcut == BrowserShortcut.SHOW_BOTTOM_PANEL ||
+            shortcut == BrowserShortcut.HIDE_BOTTOM_PANEL
         ) {
             return false
         }
@@ -339,11 +340,21 @@ class KeyboardShortcutManager(private val context: Context) {
                 BrowserShortcut.GO_HOME
             }
 
-            // esc only applies while url bar, icon field, or landscape overlay is focused
+            // esc unfocuses url bar or overlay first, then hides the bottom panel on the next press
             event.keyCode == KeyEvent.KEYCODE_ESCAPE &&
                     !isCtrl && !isShift && !isMeta && !isAlt &&
                     (uiState.isFocusOnUrlTextField || uiState.isFocusOnIconUrlTextField || viewModel.landscapeInputSession.value != null) -> {
                 BrowserShortcut.DISMISS_URL_BAR
+            }
+
+            event.keyCode == KeyEvent.KEYCODE_ESCAPE &&
+                    !isCtrl && !isShift && !isMeta && !isAlt &&
+                    !viewModel.isStandaloneMode.value &&
+                    uiState.appState == AppState.REGULAR &&
+                    uiState.isBottomPanelVisible &&
+                    !uiState.isFocusOnSettingTextField &&
+                    !viewModel.isFocusOnPromptTextField.value -> {
+                BrowserShortcut.HIDE_BOTTOM_PANEL
             }
 
             // ctrl + shift + c works anywhere in the browser
@@ -862,6 +873,39 @@ class KeyboardShortcutManager(private val context: Context) {
                         isBottomPanelVisible = true,
                         isTabsPanelVisible = if (viewModel.browserSettings.value.isTabsPanelLock) true else it.isTabsPanelVisible
                     )
+                }
+            }
+
+            BrowserShortcut.HIDE_BOTTOM_PANEL -> {
+                _pendingUrlFocusAction.value = null
+                _isPendingNewTab.value = false
+                val dialog = viewModel.confirmationState.value
+                if (dialog != null) {
+                    dialog.onCancel()
+                    viewModel.confirmationState.value = null
+                    return
+                }
+                if (viewModel.contextMenuData.value != null) {
+                    viewModel.contextMenuData.value = null
+                }
+                if (viewModel.choiceState.value != null) {
+                    val choice = viewModel.choiceState.value
+                    viewModel.choiceState.value = null
+                    choice?.result?.complete(choice.prompt.dismiss())
+                }
+                if (uiState.isUrlBarVisible) {
+                    viewModel.updateUI {
+                        val keepBottomOpen = it.isPermissionPanelVisible ||
+                            it.isPromptPanelVisible ||
+                            viewModel.confirmationState.value != null
+                        // clear saved panel state so delayed blur cleanup cannot reopen panels mid-close
+                        it.copy(
+                            isUrlBarVisible = false,
+                            isTabsPanelVisible = if (keepBottomOpen) false else it.isTabsPanelVisible,
+                            isBottomPanelVisible = if (keepBottomOpen) it.isBottomPanelVisible else false,
+                            savedPanelState = null
+                        )
+                    }
                 }
             }
 

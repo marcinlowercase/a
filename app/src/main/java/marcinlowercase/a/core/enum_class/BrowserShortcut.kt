@@ -18,5 +18,6 @@ enum class BrowserShortcut {
     OPEN_DOWNLOADS,
     OPEN_FIND_IN_PAGE,
     SHOW_BOTTOM_PANEL,
+    HIDE_BOTTOM_PANEL,
     GO_HOME
 }
