@@ -32,6 +32,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -98,7 +99,9 @@ fun LandscapeTextInputOverlay(
 
         var hasFinished by remember(activeSession.sessionId) { mutableStateOf(false) }
         var hasImeBeenVisible by remember(activeSession.sessionId) { mutableStateOf(false) }
+        var hasRequestedFocus by remember(activeSession.sessionId) { mutableStateOf(false) }
         val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+        val currentIsImeVisible by rememberUpdatedState(isImeVisible)
 
         val finishAndClose: (submit: Boolean, forceNewTab: Boolean) -> Unit = { submit, forceNewTab ->
             if (!hasFinished) {
@@ -133,6 +136,7 @@ fun LandscapeTextInputOverlay(
             onClearWebViewFocus()
             focusRequester.requestFocus()
             keyboardController?.show()
+            hasRequestedFocus = true
         }
 
         LaunchedEffect(activeSession.sessionId, textFieldState) {
@@ -143,12 +147,16 @@ fun LandscapeTextInputOverlay(
             }
         }
 
-        LaunchedEffect(isImeVisible, activeSession.sessionId) {
+        LaunchedEffect(isImeVisible, hasRequestedFocus, activeSession.sessionId) {
+            if (!hasRequestedFocus) return@LaunchedEffect
             if (isImeVisible) {
                 hasImeBeenVisible = true
             } else if (hasImeBeenVisible && !hasFinished) {
-                // keyboard was hidden by user: paste typed text back into target field
-                finishAndClose(false, false)
+                // brief delay avoids closing on transient focus hand-off dips
+                kotlinx.coroutines.delay(100L)
+                if (!hasFinished && !currentIsImeVisible) {
+                    finishAndClose(false, false)
+                }
             }
         }
 

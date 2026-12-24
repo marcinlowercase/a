@@ -25,6 +25,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -199,6 +200,79 @@ fun SliderSetting(
             }
 
             val isLandscapeLayout = uiState.value.useFullscreenTextInput
+            val currentIsLandscapeLayout by rememberUpdatedState(isLandscapeLayout)
+            var prevIsLandscapeLayout by remember { mutableStateOf(isLandscapeLayout) }
+            val currentPrevIsLandscapeLayout by rememberUpdatedState(prevIsLandscapeLayout)
+            var isSliderFieldFocused by remember { mutableStateOf(false) }
+
+            val openSliderOverlay: () -> Unit = {
+                var overlayDigits = digits
+                val startingDigits = digits
+                viewModel.landscapeInputSession.value = LandscapeInputSession(
+                    initialText = textFieldValueFun(digits),
+                    selectAllOnOpen = true,
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done,
+                    onFormatText = { oldStr, newStr ->
+                        val oldDigitsOnly = oldStr.filter { it.isDigit() }
+                        val newDigitsOnly = newStr.filter { it.isDigit() }
+
+                        when {
+                            newStr.isEmpty() -> {
+                                overlayDigits = "0".repeat(digitCount)
+                            }
+                            oldStr.length > 1 && newStr.length == 1 -> {
+                                if (newDigitsOnly.length == 1) {
+                                    overlayDigits = newDigitsOnly.padStart(digitCount, '0')
+                                }
+                            }
+                            newDigitsOnly.length == oldDigitsOnly.length + 1 -> {
+                                var diffIdx = 0
+                                while (diffIdx < oldStr.length && diffIdx < newStr.length && oldStr[diffIdx] == newStr[diffIdx]) {
+                                    diffIdx++
+                                }
+                                val addedChar = newStr.getOrNull(diffIdx)?.takeIf { it.isDigit() }
+                                    ?: newDigitsOnly.last()
+                                overlayDigits = (overlayDigits + addedChar).takeLast(digitCount)
+                            }
+                            newStr.length < oldStr.length -> {
+                                val delCount = (oldDigitsOnly.length - newDigitsOnly.length).coerceAtLeast(1)
+                                repeat(delCount) {
+                                    overlayDigits = ("0$overlayDigits").take(digitCount)
+                                }
+                            }
+                            newDigitsOnly != oldDigitsOnly && newDigitsOnly.isNotEmpty() -> {
+                                overlayDigits = newDigitsOnly.takeLast(digitCount).padStart(digitCount, '0')
+                            }
+                        }
+
+                        digits = overlayDigits
+                        val liveVal = storeValueFun(overlayDigits)
+                        if (liveVal in valueRange) {
+                            viewModel.updateField(field, liveVal)
+                        }
+                        textFieldValueFun(overlayDigits)
+                    },
+                    onCommit = { _, _ ->
+                        digits = overlayDigits
+                        commitTextFieldValue()
+                    },
+                    onCancel = {
+                        digits = startingDigits
+                        commitTextFieldValue()
+                    }
+                )
+            }
+
+            LaunchedEffect(isLandscapeLayout) {
+                val turnedOn = isLandscapeLayout && !prevIsLandscapeLayout
+                prevIsLandscapeLayout = isLandscapeLayout
+                if (turnedOn && textEnabled && isSliderFieldFocused && viewModel.landscapeInputSession.value == null) {
+                    isSliderFieldFocused = false
+                    openSliderOverlay()
+                }
+            }
+
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -243,10 +317,21 @@ fun SliderSetting(
                             }
                             false // Event not handled
                         }
-                        .onFocusChanged {focusState ->
+                        .onFocusChanged { focusState ->
+                            val wasFocused = isSliderFieldFocused
+                            isSliderFieldFocused = focusState.hasFocus
                             viewModel.updateUI { it.copy(isFocusOnSettingTextField = focusState.hasFocus) }
 
                             commitTextFieldValue()
+                            if (wasFocused &&
+                                !focusState.hasFocus &&
+                                textEnabled &&
+                                currentIsLandscapeLayout &&
+                                !currentPrevIsLandscapeLayout &&
+                                viewModel.landscapeInputSession.value == null
+                            ) {
+                                openSliderOverlay()
+                            }
                         },
                     cursorBrush = SolidColor(Color.Transparent),
 
@@ -275,62 +360,7 @@ fun SliderSetting(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
                             ) {
-                                var overlayDigits = digits
-                                val startingDigits = digits
-                                viewModel.landscapeInputSession.value = LandscapeInputSession(
-                                    initialText = textFieldValueFun(digits),
-                                    selectAllOnOpen = true,
-                                    keyboardType = KeyboardType.Number,
-                                    imeAction = ImeAction.Done,
-                                    onFormatText = { oldStr, newStr ->
-                                        val oldDigitsOnly = oldStr.filter { it.isDigit() }
-                                        val newDigitsOnly = newStr.filter { it.isDigit() }
-
-                                        when {
-                                            newStr.isEmpty() -> {
-                                                overlayDigits = "0".repeat(digitCount)
-                                            }
-                                            oldStr.length > 1 && newStr.length == 1 -> {
-                                                if (newDigitsOnly.length == 1) {
-                                                    overlayDigits = newDigitsOnly.padStart(digitCount, '0')
-                                                }
-                                            }
-                                            newDigitsOnly.length == oldDigitsOnly.length + 1 -> {
-                                                var diffIdx = 0
-                                                while (diffIdx < oldStr.length && diffIdx < newStr.length && oldStr[diffIdx] == newStr[diffIdx]) {
-                                                    diffIdx++
-                                                }
-                                                val addedChar = newStr.getOrNull(diffIdx)?.takeIf { it.isDigit() }
-                                                    ?: newDigitsOnly.last()
-                                                overlayDigits = (overlayDigits + addedChar).takeLast(digitCount)
-                                            }
-                                            newStr.length < oldStr.length -> {
-                                                val delCount = (oldDigitsOnly.length - newDigitsOnly.length).coerceAtLeast(1)
-                                                repeat(delCount) {
-                                                    overlayDigits = ("0$overlayDigits").take(digitCount)
-                                                }
-                                            }
-                                            newDigitsOnly != oldDigitsOnly && newDigitsOnly.isNotEmpty() -> {
-                                                overlayDigits = newDigitsOnly.takeLast(digitCount).padStart(digitCount, '0')
-                                            }
-                                        }
-
-                                        digits = overlayDigits
-                                        val liveVal = storeValueFun(overlayDigits)
-                                        if (liveVal in valueRange) {
-                                            viewModel.updateField(field, liveVal)
-                                        }
-                                        textFieldValueFun(overlayDigits)
-                                    },
-                                    onCommit = { _, _ ->
-                                        digits = overlayDigits
-                                        commitTextFieldValue()
-                                    },
-                                    onCancel = {
-                                        digits = startingDigits
-                                        commitTextFieldValue()
-                                    }
-                                )
+                                openSliderOverlay()
                             }
                     )
                 }
@@ -407,6 +437,10 @@ fun TextSetting(
     val settings = viewModel.browserSettings.collectAsState()
     val uiState = viewModel.uiState.collectAsState()
     val isLandscapeLayout = uiState.value.useFullscreenTextInput
+    val currentIsLandscapeLayout by rememberUpdatedState(isLandscapeLayout)
+    var prevIsLandscapeLayout by remember { mutableStateOf(isLandscapeLayout) }
+    val currentPrevIsLandscapeLayout by rememberUpdatedState(prevIsLandscapeLayout)
+    var isTextSettingFocused by remember { mutableStateOf(false) }
 
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -517,6 +551,30 @@ fun TextSetting(
             }
         }
 
+        val openTextOverlay: () -> Unit = {
+            viewModel.landscapeInputSession.value = LandscapeInputSession(
+                initialText = textValue,
+                keyboardType = KeyboardType.Uri,
+                imeAction = ImeAction.Done,
+                onCommit = { typedText, submitAction ->
+                    if (submitAction) {
+                        applySubmittedValue(typedText)
+                    } else {
+                        textValue = typedText
+                    }
+                }
+            )
+        }
+
+        LaunchedEffect(isLandscapeLayout) {
+            val turnedOn = isLandscapeLayout && !prevIsLandscapeLayout
+            prevIsLandscapeLayout = isLandscapeLayout
+            if (turnedOn && isTextSettingFocused && viewModel.landscapeInputSession.value == null) {
+                isTextSettingFocused = false
+                openTextOverlay()
+            }
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -530,7 +588,17 @@ fun TextSetting(
                     .focusProperties { canFocus = !isLandscapeLayout }
                     .heightIn(min = settings.value.heightForLayer(3).dp)
                     .onFocusChanged { focusState ->
+                        val wasFocused = isTextSettingFocused
+                        isTextSettingFocused = focusState.hasFocus
                         viewModel.updateUI { it.copy(isFocusOnSettingTextField = focusState.hasFocus) }
+                        if (wasFocused &&
+                            !focusState.hasFocus &&
+                            currentIsLandscapeLayout &&
+                            !currentPrevIsLandscapeLayout &&
+                            viewModel.landscapeInputSession.value == null
+                        ) {
+                            openTextOverlay()
+                        }
                     },
                 shape = RoundedCornerShape(settings.value.cornerRadiusForLayer(3).dp),
                 colors = TextFieldDefaults.colors(
@@ -569,18 +637,7 @@ fun TextSetting(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
                         ) {
-                            viewModel.landscapeInputSession.value = LandscapeInputSession(
-                                initialText = textValue,
-                                keyboardType = KeyboardType.Uri,
-                                imeAction = ImeAction.Done,
-                                onCommit = { typedText, submitAction ->
-                                    if (submitAction) {
-                                        applySubmittedValue(typedText)
-                                    } else {
-                                        textValue = typedText
-                                    }
-                                }
-                            )
+                            openTextOverlay()
                         }
                 )
             }

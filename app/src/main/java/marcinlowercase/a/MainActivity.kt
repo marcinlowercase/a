@@ -3497,7 +3497,12 @@ fun BrowserScreen(
             windowHeightDp = stableWindowHeightDp,
             isExternalDisplay = liveIsExternalDisplay
         )
-        val targetUseFullscreenInput = shouldUseFullscreenTextInput(stableWindowHeightDp, hasPhysicalKeyboard)
+        val isLandscapeOverlayOpen = viewModel.landscapeInputSession.value != null
+        val targetUseFullscreenInput = shouldUseFullscreenTextInput(
+            windowHeightDp = stableWindowHeightDp,
+            hasPhysicalKeyboard = hasPhysicalKeyboard,
+            isVirtualKeyboardVisible = isKeyboardVisible || isLandscapeOverlayOpen
+        )
         LaunchedEffect(targetLayoutMode, targetUseFullscreenInput, uiState.value.isOnFullscreenVideo) {
             val resolvedLayoutMode = if (uiState.value.isOnFullscreenVideo) {
                 uiState.value.layoutMode
@@ -4418,9 +4423,11 @@ fun BrowserScreen(
             if (!uiState.value.isUrlBarVisible) {
                 viewModel.keyboardShortcutManager.clearPendingNewTab()
                 viewModel.keyboardShortcutManager.clearPendingUrlFocusAction()
-                // wait until expand and shrink morph both finish so sub-panels do not relayout mid-animation
-                delay(50.milliseconds)
-                snapshotFlow { viewModel.isBottomPanelMorphMounted.value }.first { !it }
+                // wait for morph only when the whole bottom panel is closing
+                if (!viewModel.uiState.value.isBottomPanelVisible) {
+                    delay(50.milliseconds)
+                    snapshotFlow { viewModel.isBottomPanelMorphMounted.value }.first { !it }
+                }
                 viewModel.updateUI {
                     it.copy(
                         isPinningApp = false,
@@ -5013,6 +5020,7 @@ fun BrowserScreen(
                                                                                 // flip both flags together so url bar never hides before the close morph starts
                                                                                 it.copy(
                                                                                     isUrlBarVisible = false,
+                                                                                    isTabsPanelVisible = if (keepBottomOpen) false else it.isTabsPanelVisible,
                                                                                     isBottomPanelVisible = if (keepBottomOpen) it.isBottomPanelVisible else false
                                                                                 )
                                                                             }

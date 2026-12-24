@@ -530,6 +530,8 @@ fun BottomPanel(
         val ignoreSplitClamp = isFloatingLayout || uiState.value.isExternalDisplay
         val useFullscreenTextInput = uiState.value.useFullscreenTextInput
         val currentUseFullscreenTextInput by rememberUpdatedState(useFullscreenTextInput)
+        var prevUseFullscreenTextInput by remember { mutableStateOf(useFullscreenTextInput) }
+        val currentPrevUseFullscreenTextInput by rememberUpdatedState(prevUseFullscreenTextInput)
         var currentSettingView by remember { mutableStateOf(SettingPanelView.MAIN) }
         var hasLandscapeUrlDraft by remember { mutableStateOf(false) }
 
@@ -1697,7 +1699,11 @@ fun BottomPanel(
         val placeholderFindText = stringResource(R.string.ui_find_in_page)
         val placeholderIconLinkText = stringResource(R.string.placeholder_icon_link)
 
-        val openLandscapeUrlInput: (KeyboardShortcutManager.UrlFocusAction?) -> Unit = { focusAction ->
+        fun openLandscapeUrlInputInternal(
+            focusAction: KeyboardShortcutManager.UrlFocusAction?,
+            initialTextOverride: String? = null,
+            selectAllOverride: Boolean? = null
+        ) {
             val currentUi = viewModel.uiState.value
             val activeUrl = viewModel.activeTab?.currentURL ?: ""
             val cleanUrl = LocalAppServer.formatForDisplay(activeUrl)
@@ -1707,7 +1713,7 @@ fun BottomPanel(
                 viewModel.activeTab?.errorState?.failingUrl ?: activeUrl
             }
 
-            val initialText = when {
+            val initialText = initialTextOverride ?: when {
                 currentUi.isFindInPageVisible -> viewModel.findInPageTextFieldState.text.toString()
                 currentUi.isCreatingProfile -> ""
                 currentUi.isRenamingProfile -> viewModel.profiles.find { it.id == viewModel.activeProfileId.value }?.name ?: ""
@@ -1742,7 +1748,7 @@ fun BottomPanel(
 
             viewModel.landscapeInputSession.value = LandscapeInputSession(
                 initialText = initialText,
-                selectAllOnOpen = focusAction == KeyboardShortcutManager.UrlFocusAction.SELECT_ALL,
+                selectAllOnOpen = selectAllOverride ?: (focusAction == KeyboardShortcutManager.UrlFocusAction.SELECT_ALL),
                 placeholder = placeholder,
                 keyboardType = kbType,
                 imeAction = actionType,
@@ -1799,6 +1805,10 @@ fun BottomPanel(
             )
         }
 
+        val openLandscapeUrlInput: (KeyboardShortcutManager.UrlFocusAction?) -> Unit = { focusAction ->
+            openLandscapeUrlInputInternal(focusAction)
+        }
+
         val openLandscapeIconInput: () -> Unit = {
             viewModel.landscapeInputSession.value = LandscapeInputSession(
                 initialText = customIconUrlState.text.toString(),
@@ -1818,6 +1828,58 @@ fun BottomPanel(
         }
 
         val currentOpenLandscapeUrlInput by rememberUpdatedState(openLandscapeUrlInput)
+
+        fun handOffInlineUrlBarToOverlay() {
+            val curText = textFieldState.text.toString()
+            val selectAll = curText.isNotEmpty() && textFieldState.selection.length == curText.length
+            val curUi = viewModel.uiState.value
+            val isSpecial = curUi.isFindInPageVisible ||
+                curUi.isPinningApp ||
+                curUi.isCreatingProfile ||
+                curUi.isRenamingProfile
+            if (!isSpecial) {
+                val saved = curUi.savedPanelState
+                viewModel.updateUI {
+                    it.copy(
+                        isFocusOnUrlTextField = false,
+                        isUrlOverlayBoxVisible = true,
+                        isOptionsPanelVisible = saved?.options ?: it.isOptionsPanelVisible,
+                        isAppsPanelVisible = saved?.apps ?: it.isAppsPanelVisible,
+                        isDownloadPanelVisible = saved?.downloads ?: it.isDownloadPanelVisible,
+                        isTabsPanelVisible = if (settings.value.isTabsPanelLock) (saved?.tabs ?: it.isTabsPanelVisible) else it.isTabsPanelVisible,
+                        isTabDataPanelVisible = false,
+                        isNavPanelVisible = saved?.nav ?: it.isNavPanelVisible,
+                        savedPanelState = null
+                    )
+                }
+            } else {
+                viewModel.updateUI {
+                    it.copy(
+                        isFocusOnUrlTextField = false,
+                        isUrlOverlayBoxVisible = true
+                    )
+                }
+            }
+            openLandscapeUrlInputInternal(
+                focusAction = null,
+                initialTextOverride = curText,
+                selectAllOverride = selectAll
+            )
+        }
+
+        LaunchedEffect(useFullscreenTextInput) {
+            val turnedOn = useFullscreenTextInput && !prevUseFullscreenTextInput
+            prevUseFullscreenTextInput = useFullscreenTextInput
+            if (turnedOn && viewModel.landscapeInputSession.value == null) {
+                val curUi = viewModel.uiState.value
+                if (curUi.isFocusOnIconUrlTextField) {
+                    viewModel.updateUI { it.copy(isFocusOnIconUrlTextField = false) }
+                    openLandscapeIconInput()
+                } else if (curUi.isFocusOnUrlTextField) {
+                    handOffInlineUrlBarToOverlay()
+                }
+            }
+        }
 
         LaunchedEffect(Unit) {
             viewModel.keyboardShortcutManager.shortcutEvents.collect { shortcut ->
@@ -1994,8 +2056,15 @@ fun BottomPanel(
                                             viewModel.updateUI {
                                                 it.copy(isFocusOnIconUrlTextField = focusState.isFocused)
                                             }
-                                            // only run blur cleanup when focus was actually held and lost inline
-                                            if (wasFocused && !focusState.isFocused && !useFullscreenTextInput) {
+                                            // hand off active inline icon input when virtual keyboard appears with physical keyboard attached
+                                            if (wasFocused &&
+                                                !focusState.isFocused &&
+                                                currentUseFullscreenTextInput &&
+                                                !currentPrevUseFullscreenTextInput &&
+                                                viewModel.landscapeInputSession.value == null
+                                            ) {
+                                                openLandscapeIconInput()
+                                            } else if (wasFocused && !focusState.isFocused && !useFullscreenTextInput) {
                                                 val input = (customIconUrlState.text).toString().trim()
                                                 if (input.isNotEmpty()) {
                                                     val isValid =
@@ -2196,6 +2265,13 @@ fun BottomPanel(
                                                 }
                                             }
                                         }
+                                    } else if (wasFocused &&
+                                        currentUseFullscreenTextInput &&
+                                        !currentPrevUseFullscreenTextInput &&
+                                        viewModel.landscapeInputSession.value == null
+                                    ) {
+                                        // hand off active inline url input when virtual keyboard appears with physical keyboard attached
+                                        handOffInlineUrlBarToOverlay()
                                     } else if (wasFocused && !useFullscreenTextInput) {
                                         coroutineScope.launch {
                                             delay(150.milliseconds)
@@ -2798,8 +2874,7 @@ fun BottomPanel(
                             uiState.value.isDownloadPanelVisible ||
                             ((uiState.value.isSettingsPanelVisible || isFirstModeLoad) && isLandscapeSettingsSubView) ||
                             uiState.value.isSyncPanelVisible ||
-                            uiState.value.isAppsPanelVisible ||
-                            viewModel.descriptionContent.value.isNotEmpty()
+                            uiState.value.isAppsPanelVisible
 
                         val isConfirmRightVisible = viewModel.confirmationState.value != null
                         val isContextRightVisible = viewModel.contextMenuData.value != null
@@ -2811,7 +2886,8 @@ fun BottomPanel(
                             (viewModel.geckoManager.activeGeckoMediaSession != null ||
                                 viewModel.geckoManager.activeSilentVideoSession != null ||
                                 viewModel.geckoManager.currentFullscreenSession != null)
-                        val isTabsRightVisible = viewModel.tabs.isNotEmpty() &&
+                        val isTabsRightVisible = effectiveIsUrlBarVisible &&
+                            viewModel.tabs.isNotEmpty() &&
                             uiState.value.isTabsPanelVisible &&
                             !uiState.value.isFindInPageVisible
                         val isTextEditRightVisible = isTextEditVisible
@@ -2827,6 +2903,10 @@ fun BottomPanel(
                         val showLoadingInUrlHalf = shouldShowLoading && hasUrlHalfPanelVisible
                         val showLoadingInTabsHalf = shouldShowLoading && !hasUrlHalfPanelVisible && anyRightPanelVisible
 
+                        val shouldShowDescription = viewModel.descriptionContent.value.isNotEmpty()
+                        val showDescriptionInUrlHalf = shouldShowDescription && hasUrlHalfPanelVisible
+                        val showDescriptionInTabsHalf = shouldShowDescription && !hasUrlHalfPanelVisible && anyRightPanelVisible
+
                         var heldConfirmRight by remember { mutableStateOf(isConfirmRightVisible) }
                         var heldContextRight by remember { mutableStateOf(isContextRightVisible) }
                         var heldPromptRight by remember { mutableStateOf(isPromptRightVisible) }
@@ -2835,6 +2915,7 @@ fun BottomPanel(
                         var heldTabsRight by remember { mutableStateOf(isTabsRightVisible) }
                         var heldTextEditRight by remember { mutableStateOf(isTextEditRightVisible) }
                         var heldLoadingInTabsHalf by remember { mutableStateOf(showLoadingInTabsHalf) }
+                        var heldDescriptionInTabsHalf by remember { mutableStateOf(showDescriptionInTabsHalf) }
                         var effectiveAnyRightPanelVisible by remember { mutableStateOf(anyRightPanelVisible) }
 
                         // preserve last visible panel while sliding out to bottom and avoid double slide on full bar exit
@@ -2849,8 +2930,10 @@ fun BottomPanel(
                                 heldTabsRight = isTabsRightVisible
                                 heldTextEditRight = isTextEditRightVisible
                                 heldLoadingInTabsHalf = showLoadingInTabsHalf
+                                heldDescriptionInTabsHalf = showDescriptionInTabsHalf
                             } else {
                                 heldLoadingInTabsHalf = false
+                                heldDescriptionInTabsHalf = false
                             }
                         }
 
@@ -2992,7 +3075,7 @@ fun BottomPanel(
                                         }
                                 ) {
                                     LoadingIndicator(isVisibleOverride = showLoadingInUrlHalf)
-                                    DescriptionPanel()
+                                    DescriptionPanel(isVisibleOverride = showDescriptionInUrlHalf)
                                     NavigationPanel(activeSession = activeSession)
                                     DownloadPanel(
                                         confirmationPopup = confirmationPopup,
@@ -3172,6 +3255,7 @@ fun BottomPanel(
                                                         )
                                                 ) {
                                                     LoadingIndicator(isVisibleOverride = heldLoadingInTabsHalf)
+                                                    DescriptionPanel(isVisibleOverride = heldDescriptionInTabsHalf)
                                             ConfirmationPanel(isVisibleOverride = heldConfirmRight)
                                             ContextMenuPanel(
                                                 onDownload = onDownload,
@@ -3513,6 +3597,10 @@ fun BottomPanel(
                     )
                     TabsPanel(
                         updateInspectingTab = updateInspectingTab,
+                        isVisibleOverride = effectiveIsUrlBarVisible &&
+                            viewModel.tabs.isNotEmpty() &&
+                            uiState.value.isTabsPanelVisible &&
+                            !uiState.value.isFindInPageVisible
                     )
                     PermissionPanel(
                         isUrlBarVisible = effectiveIsUrlBarVisible,

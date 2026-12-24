@@ -1520,6 +1520,73 @@ fun SettingsPanel(
                                     )
                                 }
                                 val isLandscapeTypingMode = uiState.value.useFullscreenTextInput
+                                val currentIsLandscapeTypingMode by rememberUpdatedState(isLandscapeTypingMode)
+                                var prevIsLandscapeTypingMode by remember { mutableStateOf(isLandscapeTypingMode) }
+                                val currentPrevIsLandscapeTypingMode by rememberUpdatedState(prevIsLandscapeTypingMode)
+                                var isHexFieldFocused by remember { mutableStateOf(false) }
+
+                                val openHexOverlay: (String, Boolean) -> Unit = { initialHex, selectAll ->
+                                    viewModel.landscapeInputSession.value = LandscapeInputSession(
+                                        initialText = initialHex,
+                                        selectAllOnOpen = selectAll,
+                                        keyboardType = KeyboardType.Ascii,
+                                        imeAction = ImeAction.Done,
+                                        onTextChanged = { typedText ->
+                                            val rawHex = typedText.filter {
+                                                it.isDigit() || it in 'a'..'f' || it in 'A'..'F'
+                                            }
+                                            if (rawHex.length == 6) {
+                                                try {
+                                                    val parsedColor = "#$rawHex".toColorInt()
+                                                    val hsv = FloatArray(3)
+                                                    AndroidColor.colorToHSV(parsedColor, hsv)
+                                                    hue = hsv[0]
+                                                    saturation = hsv[1]
+                                                    value = hsv[2]
+                                                    hexText = String.format("#%06X", 0xFFFFFF and parsedColor)
+                                                } catch (_: Exception) {
+                                                }
+                                            }
+                                        },
+                                        onCommit = { typedText, _ ->
+                                            val rawHex = typedText.filter {
+                                                it.isDigit() || it in 'a'..'f' || it in 'A'..'F'
+                                            }
+                                            val expandedHex = when {
+                                                rawHex.length == 3 -> buildString {
+                                                    rawHex.forEach { ch ->
+                                                        append(ch)
+                                                        append(ch)
+                                                    }
+                                                }
+                                                rawHex.length >= 6 -> rawHex.take(6)
+                                                else -> ""
+                                            }
+                                            if (expandedHex.length == 6) {
+                                                try {
+                                                    val parsedColor = "#$expandedHex".toColorInt()
+                                                    val hsv = FloatArray(3)
+                                                    AndroidColor.colorToHSV(parsedColor, hsv)
+                                                    hue = hsv[0]
+                                                    saturation = hsv[1]
+                                                    value = hsv[2]
+                                                    hexText = String.format("#%06X", 0xFFFFFF and parsedColor)
+                                                } catch (_: Exception) {
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+
+                                LaunchedEffect(isLandscapeTypingMode) {
+                                    val turnedOn = isLandscapeTypingMode && !prevIsLandscapeTypingMode
+                                    prevIsLandscapeTypingMode = isLandscapeTypingMode
+                                    if (turnedOn && isHexFieldFocused && viewModel.landscapeInputSession.value == null) {
+                                        isHexFieldFocused = false
+                                        openHexOverlay(hexText, hexText.startsWith("#"))
+                                    }
+                                }
+
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
@@ -1563,17 +1630,28 @@ fun SettingsPanel(
                                             .fillMaxWidth()
                                             .focusProperties { canFocus = !isLandscapeTypingMode }
                                             .onFocusChanged { focusState ->
+                                                val wasFocused = isHexFieldFocused
+                                                isHexFieldFocused = focusState.hasFocus
+                                                val lostForFullscreen = wasFocused &&
+                                                    !focusState.hasFocus &&
+                                                    currentIsLandscapeTypingMode &&
+                                                    !currentPrevIsLandscapeTypingMode &&
+                                                    viewModel.landscapeInputSession.value == null
+                                                val preBlurHex = hexText
                                                 viewModel.updateUI {
                                                     it.copy(isFocusOnSettingTextField = focusState.hasFocus)
                                                 }
                                                 hexText = if (focusState.hasFocus) {
-                                                    "" // Clear text so user can easily type
+                                                    "" // clear text so user can easily type
                                                 } else {
-                                                    // The moment focus is lost, force text to match the real color
+                                                    // force text to match the real color on blur
                                                     String.format(
                                                         "#%06X",
                                                         0xFFFFFF and selectedColorInt
                                                     )
+                                                }
+                                                if (lostForFullscreen) {
+                                                    openHexOverlay(preBlurHex, preBlurHex.startsWith("#"))
                                                 }
                                             },
                                         cursorBrush = SolidColor(Color.Transparent),
@@ -1598,56 +1676,7 @@ fun SettingsPanel(
                                                     interactionSource = remember { MutableInteractionSource() },
                                                     indication = null
                                                 ) {
-                                                    viewModel.landscapeInputSession.value = LandscapeInputSession(
-                                                        initialText = hexText,
-                                                        selectAllOnOpen = true,
-                                                        keyboardType = KeyboardType.Ascii,
-                                                        imeAction = ImeAction.Done,
-                                                        onTextChanged = { typedText ->
-                                                            val rawHex = typedText.filter {
-                                                                it.isDigit() || it in 'a'..'f' || it in 'A'..'F'
-                                                            }
-                                                            if (rawHex.length == 6) {
-                                                                try {
-                                                                    val parsedColor = "#$rawHex".toColorInt()
-                                                                    val hsv = FloatArray(3)
-                                                                    AndroidColor.colorToHSV(parsedColor, hsv)
-                                                                    hue = hsv[0]
-                                                                    saturation = hsv[1]
-                                                                    value = hsv[2]
-                                                                    hexText = String.format("#%06X", 0xFFFFFF and parsedColor)
-                                                                } catch (_: Exception) {
-                                                                }
-                                                            }
-                                                        },
-                                                        onCommit = { typedText, _ ->
-                                                            val rawHex = typedText.filter {
-                                                                it.isDigit() || it in 'a'..'f' || it in 'A'..'F'
-                                                            }
-                                                            val expandedHex = when {
-                                                                rawHex.length == 3 -> buildString {
-                                                                    rawHex.forEach { ch ->
-                                                                        append(ch)
-                                                                        append(ch)
-                                                                    }
-                                                                }
-                                                                rawHex.length >= 6 -> rawHex.take(6)
-                                                                else -> ""
-                                                            }
-                                                            if (expandedHex.length == 6) {
-                                                                try {
-                                                                    val parsedColor = "#$expandedHex".toColorInt()
-                                                                    val hsv = FloatArray(3)
-                                                                    AndroidColor.colorToHSV(parsedColor, hsv)
-                                                                    hue = hsv[0]
-                                                                    saturation = hsv[1]
-                                                                    value = hsv[2]
-                                                                    hexText = String.format("#%06X", 0xFFFFFF and parsedColor)
-                                                                } catch (_: Exception) {
-                                                                }
-                                                            }
-                                                        }
-                                                    )
+                                                    openHexOverlay(hexText, true)
                                                 }
                                         )
                                     }

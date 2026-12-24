@@ -25,11 +25,13 @@ import marcinlowercase.a.ui.viewmodel.LocalBrowserViewModel
 import androidx.compose.runtime.collectAsState
 
 @Composable
-fun DescriptionPanel() {
+fun DescriptionPanel(
+    isVisibleOverride: Boolean? = null,
+) {
     val viewModel = LocalBrowserViewModel.current
     val settings = viewModel.browserSettings.collectAsState()
     AnimatedVisibility(
-        visible = viewModel.descriptionContent.value.isNotEmpty(),
+        visible = isVisibleOverride ?: viewModel.descriptionContent.value.isNotEmpty(),
         enter = expandVertically(
             tween(
                 settings.value.animationSpeedForLayer(2)

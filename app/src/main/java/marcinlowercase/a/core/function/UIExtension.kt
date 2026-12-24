@@ -352,8 +352,13 @@ fun hasPhysicalKeyboardConnected(context: Context): Boolean {
     }
 }
 
-fun shouldUseFullscreenTextInput(windowHeightDp: Int, hasPhysicalKeyboard: Boolean): Boolean {
-    return windowHeightDp in 1 until 520 && !hasPhysicalKeyboard
+fun shouldUseFullscreenTextInput(
+    windowHeightDp: Int,
+    hasPhysicalKeyboard: Boolean,
+    isVirtualKeyboardVisible: Boolean = false
+): Boolean {
+    // always use fullscreen text input on short screens whenever the virtual keyboard is visible
+    return windowHeightDp in 1 until 520 && (!hasPhysicalKeyboard || isVirtualKeyboardVisible)
 }
 
 // prevent infinite pager measure loops when transient resize constraints hit 0px
