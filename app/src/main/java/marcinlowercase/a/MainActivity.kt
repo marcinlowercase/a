@@ -57,6 +57,7 @@ import androidx.compose.foundation.gestures.DraggableAnchors
 import androidx.compose.foundation.gestures.animateTo
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.snapTo
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -298,6 +299,30 @@ open class MainActivity : ComponentActivity() {
             }
             runtime.orientationChanged(activity.resources.configuration.orientation)
             runtime.configurationChanged(activity.resources.configuration)
+        }
+
+        fun applyMaxRefreshRate(activity: Activity, displayId: Int) {
+            val dm = activity.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+            val targetDisplay = dm?.getDisplay(displayId)
+                ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) activity.display else null
+                ?: return
+            val currentMode = targetDisplay.mode ?: return
+            val bestMode = targetDisplay.supportedModes
+                .filter {
+                    it.physicalWidth == currentMode.physicalWidth &&
+                        it.physicalHeight == currentMode.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate }
+                ?: currentMode
+            val window = activity.window ?: return
+            val attrs = window.attributes ?: return
+            if (attrs.preferredDisplayModeId != bestMode.modeId ||
+                attrs.preferredRefreshRate != bestMode.refreshRate
+            ) {
+                attrs.preferredDisplayModeId = bestMode.modeId
+                attrs.preferredRefreshRate = bestMode.refreshRate
+                window.attributes = attrs
+            }
         }
         private val pendingTabTransientStates = mutableMapOf<Long, TabTransientSnapshot>()
 
@@ -2280,6 +2305,12 @@ fun BrowserScreen(
         val isOffsetAtTarget =
             !targetOffset.isNaN() && kotlin.math.abs(draggableState.offset - targetOffset) < 1f
 
+        if (!uiState.value.isBottomPanelVisible) {
+            if (draggableState.currentValue != targetState || !isOffsetAtTarget) {
+                draggableState.snapTo(targetState)
+            }
+            return@LaunchedEffect
+        }
         if (draggableState.currentValue != targetState ||
             draggableState.targetValue != targetState ||
             (!draggableState.isAnimationRunning && !isOffsetAtTarget)
@@ -3174,6 +3205,7 @@ fun BrowserScreen(
         LaunchedEffect(liveDisplayId, liveIsExternalDisplay) {
             viewModel.activeDisplayId.intValue = liveDisplayId
             viewModel.syncActiveDisplayIdForProvider(liveDisplayId)
+            MainActivity.applyMaxRefreshRate(activity, liveDisplayId)
             if (uiState.value.currentDisplayId != liveDisplayId ||
                 uiState.value.isExternalDisplay != liveIsExternalDisplay
             ) {
@@ -4384,7 +4416,8 @@ fun BrowserScreen(
             if (!uiState.value.isUrlBarVisible) {
                 viewModel.keyboardShortcutManager.clearPendingNewTab()
                 viewModel.keyboardShortcutManager.clearPendingUrlFocusAction()
-//                setIsOptionsPanelVisible(false)
+                // wait for bottom panel close morph so sub-panels do not relayout mid-animation
+                delay((settings.animationSpeedForLayer(0).toLong() + 50L).milliseconds)
                 viewModel.updateUI {
                     it.copy(
                         isPinningApp = false,

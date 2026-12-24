@@ -48,8 +48,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
@@ -250,9 +251,10 @@ fun BottomPanel(
     val isReturningFromBuild = shouldShowPanel && prevAppState != AppState.REGULAR
     var keepMountedForMorph by remember { mutableStateOf(shouldShowPanel) }
     var prevShouldShowPanel by remember { mutableStateOf(shouldShowPanel) }
+    var isMorphAnimating by remember { mutableStateOf(false) }
     val morphAnim = remember { Animatable(if (shouldShowPanel) 1f else 0f) }
 
-    // drive two-way morph after first frame layout so opening never drops frames during composition
+    // drive two-way morph after layout and gpu upload settle so every frame hits max refresh rate
     LaunchedEffect(shouldShowPanel, isExitingToBuild, uiState.value.appState, speed) {
         val wasShowing = prevShouldShowPanel
         val wasBuildState = prevAppState != AppState.REGULAR
@@ -261,6 +263,7 @@ fun BottomPanel(
 
         if (isExitingToBuild) {
             isCurrentOpenModeSwitch = false
+            isMorphAnimating = false
             keepMountedForMorph = false
             morphAnim.snapTo(1f)
             return@LaunchedEffect
@@ -269,6 +272,7 @@ fun BottomPanel(
         if (shouldShowPanel && !wasShowing) {
             if (wasBuildState) {
                 isCurrentOpenModeSwitch = true
+                isMorphAnimating = false
                 keepMountedForMorph = true
                 morphAnim.snapTo(1f)
             } else {
@@ -277,35 +281,46 @@ fun BottomPanel(
                 keepMountedForMorph = true
                 if (startingFromClosed) {
                     morphAnim.snapTo(0f)
-                    withFrameNanos {}
+                    repeat(2) { withFrameNanos {} }
                 }
                 if (speed <= 0) {
                     morphAnim.snapTo(1f)
                 } else {
-                    val remainingMs = (speed * (1f - morphAnim.value)).roundToInt().coerceAtLeast(1)
-                    morphAnim.animateTo(
-                        targetValue = 1f,
-                        animationSpec = tween(
-                            durationMillis = remainingMs,
-                            easing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
+                    isMorphAnimating = true
+                    try {
+                        val remainingMs = (speed * (1f - morphAnim.value)).roundToInt().coerceAtLeast(1)
+                        morphAnim.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(
+                                durationMillis = remainingMs,
+                                easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
+                            )
                         )
-                    )
+                    } finally {
+                        isMorphAnimating = false
+                    }
                 }
             }
         } else if (!shouldShowPanel && wasShowing) {
             isCurrentOpenModeSwitch = false
             if (speed <= 0) {
+                isMorphAnimating = false
                 morphAnim.snapTo(0f)
                 keepMountedForMorph = false
             } else {
-                val remainingMs = (speed * morphAnim.value).roundToInt().coerceAtLeast(1)
-                morphAnim.animateTo(
-                    targetValue = 0f,
-                    animationSpec = tween(
-                        durationMillis = remainingMs,
-                        easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+                isMorphAnimating = true
+                try {
+                    val remainingMs = (speed * morphAnim.value).roundToInt().coerceAtLeast(1)
+                    morphAnim.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(
+                            durationMillis = remainingMs,
+                            easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
+                        )
                     )
-                )
+                } finally {
+                    isMorphAnimating = false
+                }
                 keepMountedForMorph = false
             }
         }
@@ -2326,7 +2341,11 @@ fun BottomPanel(
         )
 
         Box(
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .preferredFrameRate(
+                    if (isMorphAnimating) FrameRateCategory.High else FrameRateCategory.Default
+                )
         ) {
             if (isLandscapeLayout) {
                 val imeBottomDp = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
@@ -2602,13 +2621,6 @@ fun BottomPanel(
                                     Row(
                                         modifier = Modifier
                                             .wrapContentSize()
-                                            .graphicsLayer {
-                                                if (usePixelMorph) {
-                                                    val t = morphProgressState.value
-                                                    compositingStrategy = if (t < 0.999f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
-                                                    alpha = ((t - 0.12f) / 0.45f).coerceIn(0f, 1f)
-                                                }
-                                            }
                                             .clip(RoundedCornerShape(settings.value.cornerRadiusForLayer(1).dp))
                                             .background(MaterialTheme.colorScheme.surfaceContainer)
                                             .pointerHoverIcon(PointerIcon.Default)
@@ -2623,6 +2635,17 @@ fun BottomPanel(
                                             col2Row()
                                         }
                                     }
+                                    // flat scrim crossfade avoids allocating an offscreen hardware layer for the whole panel
+                                    Box(
+                                        modifier = Modifier
+                                            .matchParentSize()
+                                            .graphicsLayer {
+                                                alpha = if (usePixelMorph) {
+                                                    1f - ((morphProgressState.value - 0.12f) / 0.45f).coerceIn(0f, 1f)
+                                                } else 0f
+                                            }
+                                            .background(MaterialTheme.colorScheme.surfaceContainer)
+                                    )
                                 }
                             }
                         }
@@ -2767,13 +2790,6 @@ fun BottomPanel(
                                         Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .graphicsLayer {
-                                                    if (usePixelMorph) {
-                                                        val t = morphProgressState.value
-                                                        compositingStrategy = if (t < 0.999f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
-                                                        alpha = ((t - 0.12f) / 0.45f).coerceIn(0f, 1f)
-                                                    }
-                                                }
                                                 .clip(RoundedCornerShape(settings.value.cornerRadiusForLayer(1).dp))
                                                 .background(MaterialTheme.colorScheme.surfaceContainer)
                                                 .pointerHoverIcon(PointerIcon.Default)
@@ -2941,6 +2957,16 @@ fun BottomPanel(
                                         }
                                     }
                                         }
+                                        Box(
+                                            modifier = Modifier
+                                                .matchParentSize()
+                                                .graphicsLayer {
+                                                    alpha = if (usePixelMorph) {
+                                                        1f - ((morphProgressState.value - 0.12f) / 0.45f).coerceIn(0f, 1f)
+                                                    } else 0f
+                                                }
+                                                .background(MaterialTheme.colorScheme.surfaceContainer)
+                                        )
                                     }
                                 }
                             },
@@ -2993,13 +3019,6 @@ fun BottomPanel(
                                                 Column(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .graphicsLayer {
-                                                            if (usePixelMorph) {
-                                                                val t = morphProgressState.value
-                                                                compositingStrategy = if (t < 0.999f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
-                                                                alpha = ((t - 0.12f) / 0.45f).coerceIn(0f, 1f)
-                                                            }
-                                                        }
                                                         .clip(RoundedCornerShape(settings.value.cornerRadiusForLayer(1).dp))
                                                         .background(MaterialTheme.colorScheme.surfaceContainer)
                                                         .pointerHoverIcon(PointerIcon.Default)
@@ -3064,6 +3083,16 @@ fun BottomPanel(
                                                 isLandscapeLayout = true
                                             )
                                                 }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .matchParentSize()
+                                                        .graphicsLayer {
+                                                            alpha = if (usePixelMorph) {
+                                                                1f - ((morphProgressState.value - 0.12f) / 0.45f).coerceIn(0f, 1f)
+                                                            } else 0f
+                                                        }
+                                                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                                                )
                                             }
                                         }
                                     }
@@ -3157,13 +3186,6 @@ fun BottomPanel(
                     ) {
                         Column(
                             modifier = Modifier
-                                .graphicsLayer {
-                                    if (usePixelMorph) {
-                                        val t = morphProgressState.value
-                                        compositingStrategy = if (t < 0.999f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
-                                        alpha = ((t - 0.12f) / 0.45f).coerceIn(0f, 1f)
-                                    }
-                                }
                                 .clip(RoundedCornerShape(settings.value.cornerRadiusForLayer(1).dp))
                                 .background(MaterialTheme.colorScheme.surfaceContainer)
                                 .pointerHoverIcon(PointerIcon.Default)
@@ -3432,6 +3454,16 @@ fun BottomPanel(
                         activeWebViewTitle = viewModel.activeTab!!.currentTitle,
                     )
                         }
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .graphicsLayer {
+                                    alpha = if (usePixelMorph) {
+                                        1f - ((morphProgressState.value - 0.12f) / 0.45f).coerceIn(0f, 1f)
+                                    } else 0f
+                                }
+                                .background(MaterialTheme.colorScheme.surfaceContainer)
+                        )
                     }
                 }
             }
@@ -3752,18 +3784,18 @@ private fun Modifier.pixelLauncherMorphLayer(
     }
     val w = size.width.coerceAtLeast(1f)
     val h = size.height.coerceAtLeast(1f)
-    val scale0 = maxOf(iconRect.width / w, iconRect.height / h).coerceIn(0.01f, 1f)
-    val curScale = scale0 + (1f - scale0) * t
-    val clipW0 = (iconRect.width / scale0).coerceAtMost(w)
-    val clipH0 = (iconRect.height / scale0).coerceAtMost(h)
-    val clipW = clipW0 + (w - clipW0) * t
-    val clipH = clipH0 + (h - clipH0) * t
+    val scale0 = maxOf(iconRect.width / w, iconRect.height / h).coerceAtLeast(0.01f)
+    val curScale = (scale0 + (1f - scale0) * t).coerceAtLeast(0.01f)
+    val screenW = iconRect.width + (w - iconRect.width) * t
+    val screenH = iconRect.height + (h - iconRect.height) * t
+    val screenRadius = iconRadiusPx + (panelRadiusPx - iconRadiusPx) * t
+    val clipW = (screenW / curScale).coerceIn(0f, w)
+    val clipH = (screenH / curScale).coerceIn(0f, h)
     val clipLeft = (w - clipW) / 2f
     val clipTop = (h - clipH) / 2f
-    val startRadius = iconRadiusPx / scale0
-    val curRadius = (startRadius + (panelRadiusPx - startRadius) * t).coerceAtLeast(0f)
+    val curRadius = (screenRadius / curScale).coerceAtLeast(0f)
 
-    // morph card bounds and corner radius smoothly from/to back square without squashing content
+    // interpolate screen-space box and corner radius directly from/to exact back square size
     alpha = 1f
     scaleX = curScale
     scaleY = curScale
