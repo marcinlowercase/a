@@ -3352,6 +3352,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val cursorPointerPosition = mutableStateOf(Offset.Zero)
     val lastMousePosition = mutableStateOf<Offset?>(null)
     val bottomPanelCursorAnchor = mutableStateOf<Offset?>(null)
+    val floatingDragAnchor = mutableStateOf<Offset?>(null)
+    var floatingPanelPlacedLeftWinPx: Float = 0f
+    var floatingPanelPlacedBottomWinPx: Float = 0f
+    var floatingPanelPlacedWidthPx: Float = 0f
+    var floatingPanelPlacedHeightPx: Float = 0f
+    var floatingContainerBoundsWin: androidx.compose.ui.geometry.Rect = androidx.compose.ui.geometry.Rect.Zero
+    var floatingContainerMaxBottomWinPx: Float = 0f
     val floatingUrlBarHeightPx = mutableFloatStateOf(0f)
     private val pointerIconOverlayRects = HashMap<String, androidx.compose.ui.geometry.Rect>()
 

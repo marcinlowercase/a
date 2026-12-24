@@ -643,6 +643,7 @@ class KeyboardShortcutManager(private val context: Context) {
                     _shortcutEvents.tryEmit(BrowserShortcut.FOCUS_OR_EDIT_URL)
                 } else if (!uiState.isPinningApp && !uiState.isCreatingProfile && !uiState.isRenamingProfile) {
                     if (!uiState.isBottomPanelVisible) {
+                        viewModel.floatingDragAnchor.value = null
                         viewModel.bottomPanelCursorAnchor.value = viewModel.lastMousePosition.value
                     }
                     _pendingUrlFocusAction.value = UrlFocusAction.SELECT_ALL
@@ -682,6 +683,7 @@ class KeyboardShortcutManager(private val context: Context) {
                     _shortcutEvents.tryEmit(BrowserShortcut.NEW_TAB)
                 } else {
                     if (!uiState.isBottomPanelVisible) {
+                        viewModel.floatingDragAnchor.value = null
                         viewModel.bottomPanelCursorAnchor.value = viewModel.lastMousePosition.value
                     }
                     _pendingUrlFocusAction.value = UrlFocusAction.EMPTY
@@ -779,6 +781,7 @@ class KeyboardShortcutManager(private val context: Context) {
 
             BrowserShortcut.OPEN_DOWNLOADS -> {
                 if (!uiState.isBottomPanelVisible) {
+                    viewModel.floatingDragAnchor.value = null
                     viewModel.bottomPanelCursorAnchor.value = viewModel.lastMousePosition.value
                 }
                 val wasTextFocused = uiState.isFocusOnUrlTextField || uiState.isFocusOnIconUrlTextField
@@ -813,6 +816,7 @@ class KeyboardShortcutManager(private val context: Context) {
 
             BrowserShortcut.OPEN_FIND_IN_PAGE -> {
                 if (!uiState.isBottomPanelVisible) {
+                    viewModel.floatingDragAnchor.value = null
                     viewModel.bottomPanelCursorAnchor.value = viewModel.lastMousePosition.value
                 }
                 _isPendingNewTab.value = false
@@ -846,6 +850,7 @@ class KeyboardShortcutManager(private val context: Context) {
             }
 
             BrowserShortcut.SHOW_BOTTOM_PANEL -> {
+                viewModel.floatingDragAnchor.value = null
                 viewModel.bottomPanelCursorAnchor.value = if (anchorToCursor) {
                     viewModel.lastMousePosition.value
                 } else {

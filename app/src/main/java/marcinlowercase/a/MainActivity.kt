@@ -111,6 +111,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -4438,6 +4439,7 @@ fun BrowserScreen(
                     || viewModel.contextMenuData.value != null
                     || viewModel.choiceState.value != null
             if (nextBottomPanelVisible && !uiState.value.isBottomPanelVisible) {
+                viewModel.floatingDragAnchor.value = null
                 viewModel.bottomPanelCursorAnchor.value = viewModel.lastMousePosition.value
             }
             viewModel.updateUI {
@@ -5498,6 +5500,12 @@ fun BrowserScreen(
                                 )
                             }
 
+                        LaunchedEffect(isFloatingLayout) {
+                            if (!isFloatingLayout) {
+                                viewModel.floatingDragAnchor.value = null
+                            }
+                        }
+
                         if (isFloatingLayout) {
                             var floatingContainerSize by remember { mutableStateOf(IntSize.Zero) }
                             var floatingContainerOriginInWindow by remember { mutableStateOf(Offset.Zero) }
@@ -5508,6 +5516,7 @@ fun BrowserScreen(
                                     .onGloballyPositioned { coords ->
                                         floatingContainerSize = coords.size
                                         floatingContainerOriginInWindow = coords.positionInWindow()
+                                        viewModel.floatingContainerBoundsWin = coords.boundsInWindow()
                                     }
                             ) {
                                 val containerW = when {
@@ -5527,15 +5536,64 @@ fun BrowserScreen(
                                         backSquarePaddingValue.calculateBottomPadding().toPx()
                                     }
                                     val imeOverlapPx = (with(density) { keyboardHeight.toPx() } - containerBottomPadPx).coerceAtLeast(0f)
+                                    val maxAvailableHeightPx = (containerH - imeOverlapPx).coerceAtLeast(0f)
+                                    SideEffect {
+                                        viewModel.floatingContainerMaxBottomWinPx = floatingContainerOriginInWindow.y + maxAvailableHeightPx
+                                    }
                                     val maxPanelWidthPx = with(density) { 420.dp.toPx() }
                                     val panelOuterWidthPx = minOf(maxPanelWidthPx, containerW).coerceAtLeast(minRenderableSizePx)
                                     val cursorAnchor = viewModel.bottomPanelCursorAnchor.value
+                                    val dragAnchor = viewModel.floatingDragAnchor.value
 
                                     val floatingModifier: Modifier
                                     val maxInnerHeightDp: Dp
                                     val floatingAnchor: FloatingPanelAnchor
 
-                                    if (cursorAnchor != null) {
+                                    if (dragAnchor != null) {
+                                        // preserve opening anchor type so close animation matches how panel appeared
+                                        floatingAnchor = if (cursorAnchor != null) {
+                                            FloatingPanelAnchor.CURSOR
+                                        } else {
+                                            val atLeft = settings.backSquareX <= 0.01f
+                                            val atRight = settings.backSquareX >= 0.99f
+                                            val atTop = settings.backSquareY <= 0.01f
+                                            val atBottom = settings.backSquareY >= 0.99f
+                                            when {
+                                                atTop -> FloatingPanelAnchor.TOP
+                                                atBottom -> FloatingPanelAnchor.BOTTOM
+                                                atLeft -> FloatingPanelAnchor.LEFT
+                                                atRight -> FloatingPanelAnchor.RIGHT
+                                                settings.backSquareY < 0.5f -> FloatingPanelAnchor.TOP
+                                                else -> FloatingPanelAnchor.BOTTOM
+                                            }
+                                        }
+                                        maxInnerHeightDp = with(density) {
+                                            (maxAvailableHeightPx - (padPx * 2)).coerceAtLeast(0f).toDp()
+                                        }
+                                        val desiredLeftPx = dragAnchor.x - floatingContainerOriginInWindow.x
+                                        val desiredBottomPx = dragAnchor.y - floatingContainerOriginInWindow.y
+                                        floatingModifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .layout { measurable, constraints ->
+                                                val panelW = panelOuterWidthPx.roundToInt().coerceIn(0, constraints.maxWidth)
+                                                val maxH = maxAvailableHeightPx.roundToInt().coerceIn(0, constraints.maxHeight)
+                                                val placeable = measurable.measure(
+                                                    constraints.copy(
+                                                        minWidth = panelW,
+                                                        maxWidth = panelW,
+                                                        minHeight = 0,
+                                                        maxHeight = maxH
+                                                    )
+                                                )
+                                                val x = desiredLeftPx.roundToInt()
+                                                    .coerceIn(0, (constraints.maxWidth - placeable.width).coerceAtLeast(0))
+                                                val clampedTopPx = (desiredBottomPx - placeable.height)
+                                                    .coerceIn(0f, (maxH - placeable.height).coerceAtLeast(0).toFloat())
+                                                layout(constraints.maxWidth, constraints.maxHeight) {
+                                                    placeable.place(x, clampedTopPx.roundToInt())
+                                                }
+                                            }
+                                    } else if (cursorAnchor != null) {
                                         val cursorX = (cursorAnchor.x - floatingContainerOriginInWindow.x).coerceIn(0f, containerW)
                                         val cursorY = (cursorAnchor.y - floatingContainerOriginInWindow.y).coerceIn(0f, containerH)
                                         val urlBarH = viewModel.floatingUrlBarHeightPx.floatValue.takeIf { it > 0f }
