@@ -96,6 +96,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -145,6 +146,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -4416,8 +4418,9 @@ fun BrowserScreen(
             if (!uiState.value.isUrlBarVisible) {
                 viewModel.keyboardShortcutManager.clearPendingNewTab()
                 viewModel.keyboardShortcutManager.clearPendingUrlFocusAction()
-                // wait for bottom panel close morph so sub-panels do not relayout mid-animation
-                delay((settings.animationSpeedForLayer(0).toLong() + 50L).milliseconds)
+                // wait until expand and shrink morph both finish so sub-panels do not relayout mid-animation
+                delay(50.milliseconds)
+                snapshotFlow { viewModel.isBottomPanelMorphMounted.value }.first { !it }
                 viewModel.updateUI {
                     it.copy(
                         isPinningApp = false,
@@ -4474,6 +4477,8 @@ fun BrowserScreen(
             if (nextBottomPanelVisible && !uiState.value.isBottomPanelVisible) {
                 viewModel.floatingDragAnchor.value = null
                 viewModel.bottomPanelCursorAnchor.value = viewModel.lastMousePosition.value
+                viewModel.lastOpenHadUrlBar = uiState.value.isUrlBarVisible
+                viewModel.bottomPanelOpenRequestSeq.intValue++
             }
             viewModel.updateUI {
                 it.copy(
@@ -5002,8 +5007,13 @@ fun BrowserScreen(
                                                                         // the user touched the web content
                                                                         if (uiState.value.isUrlBarVisible) {
                                                                             viewModel.updateUI {
+                                                                                val keepBottomOpen = it.isPermissionPanelVisible ||
+                                                                                    it.isPromptPanelVisible ||
+                                                                                    viewModel.confirmationState.value != null
+                                                                                // flip both flags together so url bar never hides before the close morph starts
                                                                                 it.copy(
-                                                                                    isUrlBarVisible = false
+                                                                                    isUrlBarVisible = false,
+                                                                                    isBottomPanelVisible = if (keepBottomOpen) it.isBottomPanelVisible else false
                                                                                 )
                                                                             }
                                                                         }

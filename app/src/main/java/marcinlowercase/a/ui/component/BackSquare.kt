@@ -522,16 +522,23 @@ fun BackSquare(
                                     // tap
                                     if (longPressJob.isActive) {
                                         longPressJob.cancel()
-                                        coroutineScope.launch {
-                                            geckoViewRef.value?.let { gv ->
-                                                gv.clearFocus()
-                                                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
-                                                imm?.hideSoftInputFromWindow(gv.windowToken, 0)
-                                            }
-
-                                            viewModel.updateUI {
-                                                it.copy(isUrlBarVisible = true)
-                                            }
+                                        geckoViewRef.value?.let { gv ->
+                                            gv.clearFocus()
+                                            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+                                            imm?.hideSoftInputFromWindow(gv.windowToken, 0)
+                                        }
+                                        if (!viewModel.uiState.value.isBottomPanelVisible) {
+                                            viewModel.floatingDragAnchor.value = null
+                                            viewModel.bottomPanelCursorAnchor.value = viewModel.lastMousePosition.value
+                                            viewModel.lastOpenHadUrlBar = true
+                                            viewModel.bottomPanelOpenRequestSeq.intValue++
+                                        }
+                                        viewModel.updateUI {
+                                            it.copy(
+                                                isUrlBarVisible = true,
+                                                isBottomPanelVisible = true,
+                                                isTabsPanelVisible = if (settings.value.isTabsPanelLock && !it.isFindInPageVisible) true else it.isTabsPanelVisible
+                                            )
                                         }
                                     }
                                 }
@@ -588,8 +595,18 @@ fun BackSquare(
                                 }
                             } else {
                                 // tap
-                                coroutineScope.launch {
-                                    viewModel.updateUI { it.copy(isUrlBarVisible = true) }
+                                if (!viewModel.uiState.value.isBottomPanelVisible) {
+                                    viewModel.floatingDragAnchor.value = null
+                                    viewModel.bottomPanelCursorAnchor.value = viewModel.lastMousePosition.value
+                                    viewModel.lastOpenHadUrlBar = true
+                                    viewModel.bottomPanelOpenRequestSeq.intValue++
+                                }
+                                viewModel.updateUI {
+                                    it.copy(
+                                        isUrlBarVisible = true,
+                                        isBottomPanelVisible = true,
+                                        isTabsPanelVisible = if (settings.value.isTabsPanelLock && !it.isFindInPageVisible) true else it.isTabsPanelVisible
+                                    )
                                 }
                             }
                         }

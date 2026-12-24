@@ -112,6 +112,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -144,6 +145,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -250,78 +252,197 @@ fun BottomPanel(
     val isExitingToBuild = uiState.value.isBottomPanelVisible && uiState.value.appState != AppState.REGULAR
     val isReturningFromBuild = shouldShowPanel && prevAppState != AppState.REGULAR
     var keepMountedForMorph by remember { mutableStateOf(shouldShowPanel) }
-    var prevShouldShowPanel by remember { mutableStateOf(shouldShowPanel) }
     var isMorphAnimating by remember { mutableStateOf(false) }
     val morphAnim = remember { Animatable(if (shouldShowPanel) 1f else 0f) }
 
-    // drive two-way morph after layout and gpu upload settle so every frame hits max refresh rate
-    LaunchedEffect(shouldShowPanel, isExitingToBuild, uiState.value.appState, speed) {
-        val wasShowing = prevShouldShowPanel
-        val wasBuildState = prevAppState != AppState.REGULAR
-        prevShouldShowPanel = shouldShowPanel
-        prevAppState = uiState.value.appState
-
-        if (isExitingToBuild) {
-            isCurrentOpenModeSwitch = false
-            isMorphAnimating = false
-            keepMountedForMorph = false
-            morphAnim.snapTo(1f)
-            return@LaunchedEffect
+    val currentShouldShowPanel by rememberUpdatedState(shouldShowPanel)
+    val currentIsExitingToBuild by rememberUpdatedState(isExitingToBuild)
+    val currentAppState by rememberUpdatedState(uiState.value.appState)
+    val currentSpeed by rememberUpdatedState(speed)
+    val currentIsUrlBarVisible by rememberUpdatedState(uiState.value.isUrlBarVisible)
+    var heldUrlBarVisible by remember { mutableStateOf(uiState.value.isUrlBarVisible) }
+    SideEffect {
+        if (shouldShowPanel) {
+            heldUrlBarVisible = uiState.value.isUrlBarVisible
         }
+    }
+    val effectiveIsUrlBarVisible = if (shouldShowPanel) {
+        uiState.value.isUrlBarVisible
+    } else {
+        heldUrlBarVisible
+    }
+    var lastHandledOpenSeq by remember { mutableIntStateOf(viewModel.bottomPanelOpenRequestSeq.intValue) }
 
-        if (shouldShowPanel && !wasShowing) {
-            if (wasBuildState) {
-                isCurrentOpenModeSwitch = true
-                isMorphAnimating = false
-                keepMountedForMorph = true
-                morphAnim.snapTo(1f)
-            } else {
+    DisposableEffect(Unit) {
+        onDispose {
+            viewModel.isBottomPanelMorphMounted.value = false
+        }
+    }
+
+    // reverse immediately from current morph progress on rapid open/close toggles
+    LaunchedEffect(Unit) {
+        val animScope = this
+        var activeMorphJob: Job? = null
+        var morphJobId = 0
+        var currentMorphTarget: Boolean? = null
+        viewModel.isBottomPanelMorphMounted.value = keepMountedForMorph
+
+        snapshotFlow {
+            arrayOf<Any>(
+                currentShouldShowPanel,
+                currentIsExitingToBuild,
+                currentAppState,
+                viewModel.bottomPanelOpenRequestSeq.intValue
+            )
+        }.collect { values ->
+            val show = values[0] as Boolean
+            val exiting = values[1] as Boolean
+            val appState = values[2] as AppState
+            val openSeq = values[3] as Int
+
+            val wasBuildState = prevAppState != AppState.REGULAR
+            val appStateChanged = appState != prevAppState
+            val hasPendingOpen = openSeq != lastHandledOpenSeq && appState == AppState.REGULAR && !exiting
+            prevAppState = appState
+
+            if (exiting) {
+                morphJobId++
+                activeMorphJob?.cancel()
+                activeMorphJob = null
+                currentMorphTarget = null
+                lastHandledOpenSeq = openSeq
                 isCurrentOpenModeSwitch = false
-                val startingFromClosed = morphAnim.value <= 0.001f
-                keepMountedForMorph = true
-                if (startingFromClosed) {
-                    morphAnim.snapTo(0f)
-                    repeat(2) { withFrameNanos {} }
+                isMorphAnimating = false
+                keepMountedForMorph = false
+                viewModel.isBottomPanelMorphMounted.value = false
+                morphAnim.snapTo(1f)
+                return@collect
+            }
+
+            val shouldStartOpen = hasPendingOpen ||
+                (show && (!keepMountedForMorph || currentMorphTarget == false))
+            val shouldStartClose = !show && keepMountedForMorph && currentMorphTarget != false
+
+            if (!shouldStartOpen && !shouldStartClose) {
+                if (appStateChanged && !show && !keepMountedForMorph) {
+                    isCurrentOpenModeSwitch = false
                 }
-                if (speed <= 0) {
+                return@collect
+            }
+
+            val curSpeed = currentSpeed
+
+            if (shouldStartOpen) {
+                lastHandledOpenSeq = openSeq
+                heldUrlBarVisible = if (show) currentIsUrlBarVisible else viewModel.lastOpenHadUrlBar
+                morphJobId++
+                val myJobId = morphJobId
+                activeMorphJob?.cancel()
+
+                if (wasBuildState && show) {
+                    activeMorphJob = null
+                    currentMorphTarget = null
+                    isCurrentOpenModeSwitch = true
+                    isMorphAnimating = false
+                    keepMountedForMorph = true
+                    viewModel.isBottomPanelMorphMounted.value = true
                     morphAnim.snapTo(1f)
-                } else {
+                    return@collect
+                }
+
+                isCurrentOpenModeSwitch = false
+                val startingFromClosed = morphAnim.value <= 0.001f || !keepMountedForMorph
+                keepMountedForMorph = true
+                viewModel.isBottomPanelMorphMounted.value = true
+                currentMorphTarget = true
+
+                activeMorphJob = animScope.launch {
                     isMorphAnimating = true
                     try {
-                        val remainingMs = (speed * (1f - morphAnim.value)).roundToInt().coerceAtLeast(1)
-                        morphAnim.animateTo(
-                            targetValue = 1f,
-                            animationSpec = tween(
-                                durationMillis = remainingMs,
-                                easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
+                        if (startingFromClosed) {
+                            morphAnim.snapTo(0f)
+                            withFrameNanos {}
+                        }
+                        if (curSpeed <= 0) {
+                            morphAnim.snapTo(1f)
+                        } else {
+                            val remainingMs = (curSpeed * (1f - morphAnim.value)).roundToInt().coerceAtLeast(1)
+                            morphAnim.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(
+                                    durationMillis = remainingMs,
+                                    easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
+                                )
                             )
-                        )
+                        }
+                        // only used when open and close both arrived before the first frame
+                        if (morphJobId == myJobId && !currentShouldShowPanel) {
+                            currentMorphTarget = false
+                            if (curSpeed <= 0) {
+                                morphAnim.snapTo(0f)
+                            } else {
+                                morphAnim.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = tween(
+                                        durationMillis = curSpeed,
+                                        easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
+                                    )
+                                )
+                            }
+                            if (morphJobId == myJobId && !currentShouldShowPanel && viewModel.bottomPanelOpenRequestSeq.intValue == lastHandledOpenSeq) {
+                                keepMountedForMorph = false
+                                viewModel.isBottomPanelMorphMounted.value = false
+                                if (!viewModel.uiState.value.isUrlBarVisible) {
+                                    viewModel.updateUI { it.copy(isTabsPanelVisible = false) }
+                                }
+                            }
+                        }
                     } finally {
-                        isMorphAnimating = false
+                        if (morphJobId == myJobId) {
+                            currentMorphTarget = null
+                            isMorphAnimating = false
+                        }
                     }
                 }
+                return@collect
             }
-        } else if (!shouldShowPanel && wasShowing) {
-            isCurrentOpenModeSwitch = false
-            if (speed <= 0) {
-                isMorphAnimating = false
-                morphAnim.snapTo(0f)
-                keepMountedForMorph = false
-            } else {
-                isMorphAnimating = true
-                try {
-                    val remainingMs = (speed * morphAnim.value).roundToInt().coerceAtLeast(1)
-                    morphAnim.animateTo(
-                        targetValue = 0f,
-                        animationSpec = tween(
-                            durationMillis = remainingMs,
-                            easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
-                        )
-                    )
-                } finally {
-                    isMorphAnimating = false
+
+            if (shouldStartClose) {
+                isCurrentOpenModeSwitch = false
+                morphJobId++
+                val myJobId = morphJobId
+                activeMorphJob?.cancel()
+                currentMorphTarget = false
+
+                activeMorphJob = animScope.launch {
+                    isMorphAnimating = true
+                    try {
+                        if (curSpeed <= 0) {
+                            morphAnim.snapTo(0f)
+                        } else {
+                            val remainingMs = (curSpeed * morphAnim.value).roundToInt().coerceAtLeast(1)
+                            morphAnim.animateTo(
+                                targetValue = 0f,
+                                animationSpec = tween(
+                                    durationMillis = remainingMs,
+                                    easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
+                                )
+                            )
+                        }
+                        if (morphJobId == myJobId && !currentShouldShowPanel && viewModel.bottomPanelOpenRequestSeq.intValue == lastHandledOpenSeq) {
+                            keepMountedForMorph = false
+                            viewModel.isBottomPanelMorphMounted.value = false
+                            if (!viewModel.uiState.value.isUrlBarVisible) {
+                                viewModel.updateUI { it.copy(isTabsPanelVisible = false) }
+                            }
+                        }
+                    } finally {
+                        if (morphJobId == myJobId) {
+                            currentMorphTarget = null
+                            isMorphAnimating = false
+                        }
+                    }
                 }
-                keepMountedForMorph = false
             }
         }
     }
@@ -1802,7 +1923,7 @@ fun BottomPanel(
         val urlBarSection: @Composable (Modifier) -> Unit = { urlBarModifier ->
             AnimatedVisibility(
                 modifier = Modifier,
-                visible = uiState.value.isUrlBarVisible && !viewModel.isStandaloneMode.value,
+                visible = effectiveIsUrlBarVisible && !viewModel.isStandaloneMode.value,
                 enter =
                     if (uiState.value.isIndependentPanelVisible())
                         expandVertically(tween(settings.value.animationSpeedForLayer(1))) +
@@ -2650,7 +2771,7 @@ fun BottomPanel(
                             }
                         }
 
-                        val hasUrlHalfPanelVisible = (uiState.value.isUrlBarVisible && !viewModel.isStandaloneMode.value) ||
+                        val hasUrlHalfPanelVisible = (effectiveIsUrlBarVisible && !viewModel.isStandaloneMode.value) ||
                             uiState.value.isNavPanelVisible ||
                             uiState.value.isDownloadPanelVisible ||
                             ((uiState.value.isSettingsPanelVisible || isFirstModeLoad) && isLandscapeSettingsSubView) ||
@@ -2662,7 +2783,7 @@ fun BottomPanel(
                         val isContextRightVisible = viewModel.contextMenuData.value != null
                         val isPromptRightVisible = uiState.value.isPromptPanelVisible
                         val isPermissionRightVisible = uiState.value.isPermissionPanelVisible
-                        val isMediaRightVisible = uiState.value.isUrlBarVisible &&
+                        val isMediaRightVisible = effectiveIsUrlBarVisible &&
                             !uiState.value.isFocusOnTextField &&
                             !uiState.value.isFindInPageVisible &&
                             (viewModel.geckoManager.activeGeckoMediaSession != null ||
@@ -3036,14 +3157,14 @@ fun BottomPanel(
                                             )
                                             PromptPanel(
                                                 geckoViewRef = geckoViewRef,
-                                                isUrlBarVisible = uiState.value.isUrlBarVisible,
+                                                isUrlBarVisible = effectiveIsUrlBarVisible,
                                                 state = state,
                                                 onDismiss = onDismiss,
                                                 hasContentBelow = heldPermissionRight || heldMediaRight || heldTabsRight || heldTextEditRight,
                                                 isVisibleOverride = heldPromptRight
                                             )
                                             PermissionPanel(
-                                                isUrlBarVisible = uiState.value.isUrlBarVisible,
+                                                isUrlBarVisible = effectiveIsUrlBarVisible,
                                                 hasContentBelow = heldTabsRight || heldTextEditRight,
                                                 isVisibleOverride = heldPermissionRight,
                                                 onAllow = {
@@ -3279,7 +3400,14 @@ fun BottomPanel(
                     LoadingIndicator()
                     DescriptionPanel()
                     NavigationPanel(activeSession = activeSession)
-                    MediaPanel()
+                    MediaPanel(
+                        isVisibleOverride = effectiveIsUrlBarVisible &&
+                            !uiState.value.isFocusOnTextField &&
+                            !uiState.value.isFindInPageVisible &&
+                            (viewModel.geckoManager.activeGeckoMediaSession != null ||
+                                viewModel.geckoManager.activeSilentVideoSession != null ||
+                                viewModel.geckoManager.currentFullscreenSession != null)
+                    )
                     DownloadPanel(
                         confirmationPopup = confirmationPopup,
                         isDownloadPanelVisible = uiState.value.isDownloadPanelVisible,
@@ -3323,7 +3451,7 @@ fun BottomPanel(
                     )
                     PromptPanel(
                         geckoViewRef = geckoViewRef,
-                        isUrlBarVisible = uiState.value.isUrlBarVisible,
+                        isUrlBarVisible = effectiveIsUrlBarVisible,
                         onDismiss = onDismiss,
                         state = state,
                     )
@@ -3365,7 +3493,7 @@ fun BottomPanel(
                         updateInspectingTab = updateInspectingTab,
                     )
                     PermissionPanel(
-                        isUrlBarVisible = uiState.value.isUrlBarVisible,
+                        isUrlBarVisible = effectiveIsUrlBarVisible,
                         onAllow = {
                             viewModel.pendingPermissionRequest.value?.let { request ->
                                 if (!request.isSystemRequest) {
