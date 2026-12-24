@@ -449,19 +449,21 @@ fun BottomPanel(
 
     val isModeSwitch = isReturningFromBuild || isCurrentOpenModeSwitch
     val usePixelMorph = !isModeSwitch && !isExitingToBuild
+    val isPanelVisiblyMounted = !isExitingToBuild && (shouldShowPanel || keepMountedForMorph)
     val enterTransition = if (isModeSwitch) {
         slideInHorizontally(tween(speed)) { -it }
     } else {
         EnterTransition.None
     }
-    val exitTransition = if (isExitingToBuild) {
+    val exitTransition = if (uiState.value.isBottomPanelVisible) {
         slideOutHorizontally(tween(speed)) { -it }
     } else {
         ExitTransition.None
     }
+    // keep subtree composed while hidden in regular mode to avoid re-inflation lag on open
     AnimatedVisibility(
         modifier = modifier,
-        visible = !isExitingToBuild && (shouldShowPanel || keepMountedForMorph),
+        visible = uiState.value.appState == AppState.REGULAR,
         enter = enterTransition,
         exit = exitTransition
     ) {
@@ -2463,6 +2465,20 @@ fun BottomPanel(
 
         Box(
             modifier = Modifier
+                .focusProperties { canFocus = isPanelVisiblyMounted }
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints)
+                    if (!isPanelVisiblyMounted) {
+                        layout(0, 0) {}
+                    } else {
+                        layout(placeable.width, placeable.height) {
+                            placeable.place(0, 0)
+                        }
+                    }
+                }
+        ) {
+        Box(
+            modifier = Modifier
                 .fillMaxWidth()
                 .preferredFrameRate(
                     if (isMorphAnimating) FrameRateCategory.High else FrameRateCategory.Default
@@ -3595,6 +3611,7 @@ fun BottomPanel(
                     }
                 }
             }
+        }
         }
     }
 }
