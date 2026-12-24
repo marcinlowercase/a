@@ -8,7 +8,10 @@ import androidx.activity.compose.ManagedActivityResultLauncher
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -40,8 +43,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.runtime.State
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -51,10 +63,13 @@ import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import kotlin.math.roundToInt
 import marcinlowercase.a.core.function.registerPointerIconOverlay
 import marcinlowercase.a.core.function.rememberAnchoredDraggableState
@@ -89,6 +104,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
@@ -226,36 +242,107 @@ fun BottomPanel(
 
     val speed = settings.value.animationSpeedForLayer(0)
 
-// Detects if the sheet was already open on screen (meaning this is a mode switch!)
-    var wasPanelVisible by remember { mutableStateOf(uiState.value.isBottomPanelVisible) }
-    val isModeSwitch = uiState.value.isBottomPanelVisible && wasPanelVisible
-    SideEffect {
-        wasPanelVisible = uiState.value.isBottomPanelVisible
+    // only treat returning from build mode as a mode switch
+    var prevAppState by remember { mutableStateOf(uiState.value.appState) }
+    var isCurrentOpenModeSwitch by remember { mutableStateOf(false) }
+    val shouldShowPanel = uiState.value.appState == AppState.REGULAR && uiState.value.isBottomPanelVisible
+    val isExitingToBuild = uiState.value.isBottomPanelVisible && uiState.value.appState != AppState.REGULAR
+    val isReturningFromBuild = shouldShowPanel && prevAppState != AppState.REGULAR
+    var keepMountedForMorph by remember { mutableStateOf(shouldShowPanel) }
+    var prevShouldShowPanel by remember { mutableStateOf(shouldShowPanel) }
+    val morphAnim = remember { Animatable(if (shouldShowPanel) 1f else 0f) }
+
+    // drive two-way morph after first frame layout so opening never drops frames during composition
+    LaunchedEffect(shouldShowPanel, isExitingToBuild, uiState.value.appState, speed) {
+        val wasShowing = prevShouldShowPanel
+        val wasBuildState = prevAppState != AppState.REGULAR
+        prevShouldShowPanel = shouldShowPanel
+        prevAppState = uiState.value.appState
+
+        if (isExitingToBuild) {
+            isCurrentOpenModeSwitch = false
+            keepMountedForMorph = false
+            morphAnim.snapTo(1f)
+            return@LaunchedEffect
+        }
+
+        if (shouldShowPanel && !wasShowing) {
+            if (wasBuildState) {
+                isCurrentOpenModeSwitch = true
+                keepMountedForMorph = true
+                morphAnim.snapTo(1f)
+            } else {
+                isCurrentOpenModeSwitch = false
+                val startingFromClosed = morphAnim.value <= 0.001f
+                keepMountedForMorph = true
+                if (startingFromClosed) {
+                    morphAnim.snapTo(0f)
+                    withFrameNanos {}
+                }
+                if (speed <= 0) {
+                    morphAnim.snapTo(1f)
+                } else {
+                    val remainingMs = (speed * (1f - morphAnim.value)).roundToInt().coerceAtLeast(1)
+                    morphAnim.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(
+                            durationMillis = remainingMs,
+                            easing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
+                        )
+                    )
+                }
+            }
+        } else if (!shouldShowPanel && wasShowing) {
+            isCurrentOpenModeSwitch = false
+            if (speed <= 0) {
+                morphAnim.snapTo(0f)
+                keepMountedForMorph = false
+            } else {
+                val remainingMs = (speed * morphAnim.value).roundToInt().coerceAtLeast(1)
+                morphAnim.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(
+                        durationMillis = remainingMs,
+                        easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+                    )
+                )
+                keepMountedForMorph = false
+            }
+        }
     }
-    val useCursorFade = viewModel.lastMousePosition.value != null ||
-        (isFloatingLayout && floatingAnchor == FloatingPanelAnchor.CURSOR)
-    val enterTransition = when {
-        isModeSwitch -> slideInHorizontally(tween(speed)) { -it }
-        useCursorFade -> fadeIn(tween(speed))
-        isFloatingLayout && floatingAnchor == FloatingPanelAnchor.LEFT -> slideInHorizontally(tween(speed)) { -it }
-        isFloatingLayout && floatingAnchor == FloatingPanelAnchor.RIGHT -> slideInHorizontally(tween(speed)) { it }
-        isFloatingLayout && floatingAnchor == FloatingPanelAnchor.TOP -> slideInVertically(tween(speed)) { -it }
-        else -> slideInVertically(tween(speed)) { it }
+
+    val isModeSwitch = isReturningFromBuild || isCurrentOpenModeSwitch
+    val usePixelMorph = !isModeSwitch && !isExitingToBuild
+    val enterTransition = if (isModeSwitch) {
+        slideInHorizontally(tween(speed)) { -it }
+    } else {
+        EnterTransition.None
     }
-    val exitTransition = when {
-        uiState.value.isBottomPanelVisible -> slideOutHorizontally(tween(speed)) { -it }
-        useCursorFade -> fadeOut(tween(speed))
-        isFloatingLayout && floatingAnchor == FloatingPanelAnchor.LEFT -> slideOutHorizontally(tween(speed)) { -it }
-        isFloatingLayout && floatingAnchor == FloatingPanelAnchor.RIGHT -> slideOutHorizontally(tween(speed)) { it }
-        isFloatingLayout && floatingAnchor == FloatingPanelAnchor.TOP -> slideOutVertically(tween(speed)) { -it }
-        else -> slideOutVertically(tween(speed)) { it }
+    val exitTransition = if (isExitingToBuild) {
+        slideOutHorizontally(tween(speed)) { -it }
+    } else {
+        ExitTransition.None
     }
     AnimatedVisibility(
         modifier = modifier,
-        visible = uiState.value.appState == AppState.REGULAR && uiState.value.isBottomPanelVisible,
+        visible = !isExitingToBuild && (shouldShowPanel || keepMountedForMorph),
         enter = enterTransition,
         exit = exitTransition
     ) {
+        val morphProgressState = morphAnim.asState()
+        val cardRadiusPx = with(LocalDensity.current) { settings.value.cornerRadiusForLayer(1).dp.toPx() }
+        val singlePanelBounds = remember { mutableStateOf<Rect?>(null) }
+        val doubleDrawerBounds = remember { mutableStateOf<Rect?>(null) }
+        val doubleUrlHalfBounds = remember { mutableStateOf<Rect?>(null) }
+        val doubleTabsHalfBounds = remember { mutableStateOf<Rect?>(null) }
+        DisposableEffect(Unit) {
+            onDispose {
+                singlePanelBounds.value = null
+                doubleDrawerBounds.value = null
+                doubleUrlHalfBounds.value = null
+                doubleTabsHalfBounds.value = null
+            }
+        }
         val clipboard = LocalClipboard.current
 
         val customIconUrlState = rememberTextFieldState("")
@@ -2478,25 +2565,64 @@ fun BottomPanel(
                             cornerRadiusDp = settings.value.cornerRadiusForLayer(1).dp,
                             pillBackgroundColor = MaterialTheme.colorScheme.surfaceContainer
                         ) {
-                            Row(
+                            Box(
                                 modifier = Modifier
                                     .wrapContentSize()
                                     .padding(
                                         start = if (isOuterPillMode || isUrlBarOnRight) 0.dp else settings.value.padding.dp,
                                         end = if (isOuterPillMode || !isUrlBarOnRight) 0.dp else settings.value.padding.dp
                                     )
-                                    .clip(RoundedCornerShape(settings.value.cornerRadiusForLayer(1).dp))
-                                    .background(MaterialTheme.colorScheme.surfaceContainer)
-                                    .pointerHoverIcon(PointerIcon.Default)
-                                    .registerPointerIconOverlay(viewModel, "double_drawer", enabled = isBottomBarShowing),
-                                verticalAlignment = Alignment.Bottom
+                                    .onGloballyPositioned { coords ->
+                                        if (coords.isAttached) {
+                                            doubleDrawerBounds.value = coords.boundsInWindow()
+                                        }
+                                    }
                             ) {
-                                if (isUrlBarOnRight) {
-                                    col2Row()
-                                    optionsColumn()
-                                } else {
-                                    optionsColumn()
-                                    col2Row()
+                                Box(
+                                    modifier = Modifier
+                                        .pixelLauncherMorphLayer(
+                                            enabled = usePixelMorph,
+                                            progressState = morphProgressState,
+                                            panelBoundsState = doubleDrawerBounds,
+                                            backSquareRectProvider = { viewModel.backSquareRectWin },
+                                            iconRadiusPx = cardRadiusPx,
+                                            panelRadiusPx = cardRadiusPx
+                                        )
+                                        .then(
+                                            if (usePixelMorph) {
+                                                Modifier.background(
+                                                    MaterialTheme.colorScheme.surfaceContainer,
+                                                    RoundedCornerShape(settings.value.cornerRadiusForLayer(1).dp)
+                                                )
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .wrapContentSize()
+                                            .graphicsLayer {
+                                                if (usePixelMorph) {
+                                                    val t = morphProgressState.value
+                                                    compositingStrategy = if (t < 0.999f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+                                                    alpha = ((t - 0.12f) / 0.45f).coerceIn(0f, 1f)
+                                                }
+                                            }
+                                            .clip(RoundedCornerShape(settings.value.cornerRadiusForLayer(1).dp))
+                                            .background(MaterialTheme.colorScheme.surfaceContainer)
+                                            .pointerHoverIcon(PointerIcon.Default)
+                                            .registerPointerIconOverlay(viewModel, "double_drawer", enabled = isBottomBarShowing),
+                                        verticalAlignment = Alignment.Bottom
+                                    ) {
+                                        if (isUrlBarOnRight) {
+                                            col2Row()
+                                            optionsColumn()
+                                        } else {
+                                            optionsColumn()
+                                            col2Row()
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -2606,16 +2732,54 @@ fun BottomPanel(
                             urlStationaryShiftPx = if (isCommitSettling) urlExtraShiftPx else 0f,
                             urlCommitFitFraction = urlCommitFitFraction,
                             urlHalfContent = {
-                                Column(
+                                Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = settings.value.padding.dp)
-                                        .clip(RoundedCornerShape(settings.value.cornerRadiusForLayer(1).dp))
-                                        .background(MaterialTheme.colorScheme.surfaceContainer)
-                                        .pointerHoverIcon(PointerIcon.Default)
-                                        .registerPointerIconOverlay(viewModel, "double_url_half", enabled = isBottomBarShowing)
-                                        .anchoredDraggable(
-                                            state = landscapeAppsDraggableState,
+                                        .onGloballyPositioned { coords ->
+                                            if (coords.isAttached) {
+                                                doubleUrlHalfBounds.value = coords.boundsInWindow()
+                                            }
+                                        }
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .pixelLauncherMorphLayer(
+                                                enabled = usePixelMorph,
+                                                progressState = morphProgressState,
+                                                panelBoundsState = doubleUrlHalfBounds,
+                                                backSquareRectProvider = { viewModel.backSquareRectWin },
+                                                iconRadiusPx = cardRadiusPx,
+                                                panelRadiusPx = cardRadiusPx
+                                            )
+                                            .then(
+                                                if (usePixelMorph) {
+                                                    Modifier.background(
+                                                        MaterialTheme.colorScheme.surfaceContainer,
+                                                        RoundedCornerShape(settings.value.cornerRadiusForLayer(1).dp)
+                                                    )
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .graphicsLayer {
+                                                    if (usePixelMorph) {
+                                                        val t = morphProgressState.value
+                                                        compositingStrategy = if (t < 0.999f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+                                                        alpha = ((t - 0.12f) / 0.45f).coerceIn(0f, 1f)
+                                                    }
+                                                }
+                                                .clip(RoundedCornerShape(settings.value.cornerRadiusForLayer(1).dp))
+                                                .background(MaterialTheme.colorScheme.surfaceContainer)
+                                                .pointerHoverIcon(PointerIcon.Default)
+                                                .registerPointerIconOverlay(viewModel, "double_url_half", enabled = isBottomBarShowing)
+                                                .anchoredDraggable(
+                                                    state = landscapeAppsDraggableState,
                                             orientation = Orientation.Vertical,
                                             flingBehavior = landscapeAppsFling,
                                             enabled = isDragEnabled
@@ -2776,6 +2940,8 @@ fun BottomPanel(
                                             )
                                         }
                                     }
+                                        }
+                                    }
                                 }
                             },
                             tabsHalfContent = {
@@ -2786,34 +2952,64 @@ fun BottomPanel(
                                 ) {
                                     androidx.compose.animation.AnimatedVisibility(
                                         visible = effectiveAnyRightPanelVisible,
-                                        enter = if (useCursorFade) {
-                                            fadeIn(tween(settings.value.animationSpeedForLayer(1)))
-                                        } else {
-                                            slideInVertically(
-                                                animationSpec = tween(settings.value.animationSpeedForLayer(1))
-                                            ) { it + bottomTravelPx }
-                                        },
-                                        exit = if (useCursorFade) {
-                                            fadeOut(tween(settings.value.animationSpeedForLayer(1)))
-                                        } else {
-                                            slideOutVertically(
-                                                animationSpec = tween(settings.value.animationSpeedForLayer(1))
-                                            ) { it + bottomTravelPx }
-                                        }
+                                        enter = slideInVertically(
+                                            animationSpec = tween(settings.value.animationSpeedForLayer(1))
+                                        ) { it + bottomTravelPx },
+                                        exit = slideOutVertically(
+                                            animationSpec = tween(settings.value.animationSpeedForLayer(1))
+                                        ) { it + bottomTravelPx }
                                     ) {
-                                        Column(
+                                        Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clip(RoundedCornerShape(settings.value.cornerRadiusForLayer(1).dp))
-                                                .background(MaterialTheme.colorScheme.surfaceContainer)
-                                                .pointerHoverIcon(PointerIcon.Default)
-                                                .registerPointerIconOverlay(
-                                                    viewModel,
-                                                    "double_tabs_half",
-                                                    enabled = isBottomBarShowing && effectiveAnyRightPanelVisible
-                                                )
+                                                .onGloballyPositioned { coords ->
+                                                    if (coords.isAttached) {
+                                                        doubleTabsHalfBounds.value = coords.boundsInWindow()
+                                                    }
+                                                }
                                         ) {
-                                            LoadingIndicator(isVisibleOverride = heldLoadingInTabsHalf)
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .pixelLauncherMorphLayer(
+                                                        enabled = usePixelMorph,
+                                                        progressState = morphProgressState,
+                                                        panelBoundsState = doubleTabsHalfBounds,
+                                                        backSquareRectProvider = { viewModel.backSquareRectWin },
+                                                        iconRadiusPx = cardRadiusPx,
+                                                        panelRadiusPx = cardRadiusPx
+                                                    )
+                                                    .then(
+                                                        if (usePixelMorph) {
+                                                            Modifier.background(
+                                                                MaterialTheme.colorScheme.surfaceContainer,
+                                                                RoundedCornerShape(settings.value.cornerRadiusForLayer(1).dp)
+                                                            )
+                                                        } else {
+                                                            Modifier
+                                                        }
+                                                    )
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .graphicsLayer {
+                                                            if (usePixelMorph) {
+                                                                val t = morphProgressState.value
+                                                                compositingStrategy = if (t < 0.999f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+                                                                alpha = ((t - 0.12f) / 0.45f).coerceIn(0f, 1f)
+                                                            }
+                                                        }
+                                                        .clip(RoundedCornerShape(settings.value.cornerRadiusForLayer(1).dp))
+                                                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                                                        .pointerHoverIcon(PointerIcon.Default)
+                                                        .registerPointerIconOverlay(
+                                                            viewModel,
+                                                            "double_tabs_half",
+                                                            enabled = isBottomBarShowing && effectiveAnyRightPanelVisible
+                                                        )
+                                                ) {
+                                                    LoadingIndicator(isVisibleOverride = heldLoadingInTabsHalf)
                                             ConfirmationPanel(isVisibleOverride = heldConfirmRight)
                                             ContextMenuPanel(
                                                 onDownload = onDownload,
@@ -2867,6 +3063,8 @@ fun BottomPanel(
                                                 activeWebViewTitle = viewModel.activeTab!!.currentTitle,
                                                 isLandscapeLayout = true
                                             )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -2910,7 +3108,7 @@ fun BottomPanel(
                     }
                 }
             } else {
-                Column(
+                Box(
                     modifier = Modifier
                         .padding(settings.value.padding.dp)
                         .then(
@@ -2930,26 +3128,62 @@ fun BottomPanel(
                                     .padding(bottom = floatingPanelBottomPadding)
                             }
                         )
-                        .clip(RoundedCornerShape(settings.value.cornerRadiusForLayer(1).dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainer)
-                        .pointerHoverIcon(PointerIcon.Default)
-                        .registerPointerIconOverlay(
-                            viewModel,
-                            "bottom_panel",
-                            enabled = uiState.value.appState == AppState.REGULAR && uiState.value.isBottomPanelVisible
-                        )
                         .onGloballyPositioned { coords ->
-                            if (currentIsFloatingLayout && coords.isAttached) {
-                                val pos = coords.positionInWindow()
-                                val pad = currentOuterPadPx
-                                viewModel.floatingPanelPlacedLeftWinPx = pos.x - pad
-                                viewModel.floatingPanelPlacedBottomWinPx = pos.y + coords.size.height + pad
-                                viewModel.floatingPanelPlacedWidthPx = coords.size.width + pad * 2f
-                                viewModel.floatingPanelPlacedHeightPx = coords.size.height + pad * 2f
+                            if (coords.isAttached) {
+                                singlePanelBounds.value = coords.boundsInWindow()
                             }
                         }
-                        .anchoredDraggable(
-                            state = draggableState,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .pixelLauncherMorphLayer(
+                                enabled = usePixelMorph,
+                                progressState = morphProgressState,
+                                panelBoundsState = singlePanelBounds,
+                                backSquareRectProvider = { viewModel.backSquareRectWin },
+                                iconRadiusPx = cardRadiusPx,
+                                panelRadiusPx = cardRadiusPx
+                            )
+                            .then(
+                                if (usePixelMorph) {
+                                    Modifier.background(
+                                        MaterialTheme.colorScheme.surfaceContainer,
+                                        RoundedCornerShape(settings.value.cornerRadiusForLayer(1).dp)
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .graphicsLayer {
+                                    if (usePixelMorph) {
+                                        val t = morphProgressState.value
+                                        compositingStrategy = if (t < 0.999f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+                                        alpha = ((t - 0.12f) / 0.45f).coerceIn(0f, 1f)
+                                    }
+                                }
+                                .clip(RoundedCornerShape(settings.value.cornerRadiusForLayer(1).dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainer)
+                                .pointerHoverIcon(PointerIcon.Default)
+                                .registerPointerIconOverlay(
+                                    viewModel,
+                                    "bottom_panel",
+                                    enabled = uiState.value.appState == AppState.REGULAR && uiState.value.isBottomPanelVisible
+                                )
+                                .onGloballyPositioned { coords ->
+                                    if (currentIsFloatingLayout && coords.isAttached) {
+                                        val pos = coords.positionInWindow()
+                                        val pad = currentOuterPadPx
+                                        viewModel.floatingPanelPlacedLeftWinPx = pos.x - pad
+                                        viewModel.floatingPanelPlacedBottomWinPx = pos.y + coords.size.height + pad
+                                        viewModel.floatingPanelPlacedWidthPx = coords.size.width + pad * 2f
+                                        viewModel.floatingPanelPlacedHeightPx = coords.size.height + pad * 2f
+                                    }
+                                }
+                                .anchoredDraggable(
+                                    state = draggableState,
                             orientation = Orientation.Vertical,
                             flingBehavior = flingBehavior,
                             enabled = isDragEnabled
@@ -3197,6 +3431,8 @@ fun BottomPanel(
                         onAddToHomeScreen = {},
                         activeWebViewTitle = viewModel.activeTab!!.currentTitle,
                     )
+                        }
+                    }
                 }
             }
         }
@@ -3457,4 +3693,82 @@ private fun LandscapeAppsWrapper(
             placeable.place(0, 0)
         }
     }
+}
+
+private class MorphClipShape(
+    private val left: Float,
+    private val top: Float,
+    private val right: Float,
+    private val bottom: Float,
+    private val radius: Float
+) : Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density
+    ): Outline = Outline.Rounded(
+        RoundRect(
+            left = left,
+            top = top,
+            right = right,
+            bottom = bottom,
+            cornerRadius = CornerRadius(radius, radius)
+        )
+    )
+}
+
+private fun Modifier.pixelLauncherMorphLayer(
+    enabled: Boolean,
+    progressState: State<Float>,
+    panelBoundsState: State<Rect?>,
+    backSquareRectProvider: () -> Rect?,
+    iconRadiusPx: Float,
+    panelRadiusPx: Float
+): Modifier = this.graphicsLayer {
+    if (!enabled) {
+        alpha = 1f
+        scaleX = 1f
+        scaleY = 1f
+        translationX = 0f
+        translationY = 0f
+        clip = false
+        return@graphicsLayer
+    }
+    val t = progressState.value.coerceIn(0f, 1f)
+    if (t >= 0.999f) {
+        alpha = 1f
+        scaleX = 1f
+        scaleY = 1f
+        translationX = 0f
+        translationY = 0f
+        clip = false
+        return@graphicsLayer
+    }
+    val panelRect = panelBoundsState.value
+    val iconRect = backSquareRectProvider()
+    if (panelRect == null || iconRect == null || panelRect.width <= 1f || panelRect.height <= 1f) {
+        alpha = 0f
+        return@graphicsLayer
+    }
+    val w = size.width.coerceAtLeast(1f)
+    val h = size.height.coerceAtLeast(1f)
+    val scale0 = maxOf(iconRect.width / w, iconRect.height / h).coerceIn(0.01f, 1f)
+    val curScale = scale0 + (1f - scale0) * t
+    val clipW0 = (iconRect.width / scale0).coerceAtMost(w)
+    val clipH0 = (iconRect.height / scale0).coerceAtMost(h)
+    val clipW = clipW0 + (w - clipW0) * t
+    val clipH = clipH0 + (h - clipH0) * t
+    val clipLeft = (w - clipW) / 2f
+    val clipTop = (h - clipH) / 2f
+    val startRadius = iconRadiusPx / scale0
+    val curRadius = (startRadius + (panelRadiusPx - startRadius) * t).coerceAtLeast(0f)
+
+    // morph card bounds and corner radius smoothly from/to back square without squashing content
+    alpha = 1f
+    scaleX = curScale
+    scaleY = curScale
+    translationX = (iconRect.center.x - panelRect.center.x) * (1f - t)
+    translationY = (iconRect.center.y - panelRect.center.y) * (1f - t)
+    clip = true
+    shape = MorphClipShape(clipLeft, clipTop, clipLeft + clipW, clipTop + clipH, curRadius)
 }

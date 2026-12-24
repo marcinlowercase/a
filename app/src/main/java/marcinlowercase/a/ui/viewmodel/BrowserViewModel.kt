@@ -3368,6 +3368,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     var floatingContainerBoundsWin: androidx.compose.ui.geometry.Rect = androidx.compose.ui.geometry.Rect.Zero
     var floatingContainerMaxBottomWinPx: Float = 0f
     var floatingMoveHandleRectWin: androidx.compose.ui.geometry.Rect? = null
+    var backSquareRectWin: androidx.compose.ui.geometry.Rect? = null
     val floatingUrlBarHeightPx = mutableFloatStateOf(0f)
     private val pointerIconOverlayRects = HashMap<String, androidx.compose.ui.geometry.Rect>()
 

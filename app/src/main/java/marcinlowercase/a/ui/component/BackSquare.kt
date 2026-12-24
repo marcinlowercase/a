@@ -59,7 +59,9 @@ import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -107,6 +109,7 @@ fun BackSquare(
     val viewConfiguration = LocalViewConfiguration.current
 
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    var backSquareContainerOriginWin by remember { mutableStateOf(Offset.Zero) }
     var hasSizedBackSquare by remember { mutableStateOf(false) }
 
     val screenWidth = if (containerSize.width > 0) containerSize.width.toFloat() else viewModel.screenSize.value.width.toFloat()
@@ -123,6 +126,22 @@ fun BackSquare(
 
     val backSquareOffsetX = remember { Animatable(x) }
     val backSquareOffsetY = remember { Animatable(y) }
+
+    // keep live window rect updated even while back square is hidden so morph always targets it
+    LaunchedEffect(backSquareContainerOriginWin, backsquareSizePx, containerSize) {
+        androidx.compose.runtime.snapshotFlow {
+            Offset(backSquareOffsetX.value, backSquareOffsetY.value)
+        }.collect { pos ->
+            if (containerSize.width > 0 && containerSize.height > 0 && backsquareSizePx > 0f) {
+                viewModel.backSquareRectWin = androidx.compose.ui.geometry.Rect(
+                    left = backSquareContainerOriginWin.x + pos.x,
+                    top = backSquareContainerOriginWin.y + pos.y,
+                    right = backSquareContainerOriginWin.x + pos.x + backsquareSizePx,
+                    bottom = backSquareContainerOriginWin.y + pos.y + backsquareSizePx
+                )
+            }
+        }
+    }
 
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -235,7 +254,12 @@ fun BackSquare(
         modifier = modifier
             .fillMaxSize()
             .padding(backSquarePaddingValue)
-            .onSizeChanged { containerSize = it }
+            .onGloballyPositioned { coords ->
+                if (coords.isAttached) {
+                    containerSize = coords.size
+                    backSquareContainerOriginWin = coords.positionInWindow()
+                }
+            }
     ) {
     AnimatedVisibility(
         visible = !uiState.value.isBottomPanelVisible && !uiState.value.isOnFullscreenVideo && !uiState.value.isOtherPanelVisible && !viewModel.isStandaloneMode.value,

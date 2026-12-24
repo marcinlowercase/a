@@ -4444,7 +4444,14 @@ fun BrowserScreen(
             }
             viewModel.updateUI {
                 it.copy(
-                    isBottomPanelVisible = nextBottomPanelVisible
+                    isBottomPanelVisible = nextBottomPanelVisible,
+                    isTabsPanelVisible = if (
+                        nextBottomPanelVisible &&
+                        !it.isBottomPanelVisible &&
+                        it.isUrlBarVisible &&
+                        settings.isTabsPanelLock &&
+                        !it.isFindInPageVisible
+                    ) true else it.isTabsPanelVisible
                 )
             }
         }
