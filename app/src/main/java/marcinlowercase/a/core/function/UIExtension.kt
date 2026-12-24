@@ -63,9 +63,12 @@ import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
+import marcinlowercase.a.ui.viewmodel.BrowserViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 @Composable
@@ -354,6 +357,33 @@ val SafeFillPageSize = object : PageSize {
         availableSpace: Int,
         pageSpacing: Int
     ): Int = availableSpace.coerceAtLeast(1)
+}
+
+// track active compose overlay bounds so underlying geckoview yields its pointer icon
+fun Modifier.registerPointerIconOverlay(
+    viewModel: BrowserViewModel,
+    key: String,
+    enabled: Boolean = true
+): Modifier = composed {
+    DisposableEffect(viewModel, key, enabled) {
+        if (!enabled) {
+            viewModel.setPointerIconOverlayRect(key, null)
+        }
+        onDispose {
+            viewModel.setPointerIconOverlayRect(key, null)
+        }
+    }
+    if (enabled) {
+        this.onGloballyPositioned { coords ->
+            if (coords.isAttached) {
+                viewModel.setPointerIconOverlayRect(key, coords.boundsInWindow())
+            } else {
+                viewModel.setPointerIconOverlayRect(key, null)
+            }
+        }
+    } else {
+        this
+    }
 }
 
 fun parseHexColorOrNull(hex: String?): Color? {

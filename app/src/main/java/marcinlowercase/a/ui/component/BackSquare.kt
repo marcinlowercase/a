@@ -53,9 +53,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -75,6 +77,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import marcinlowercase.a.R
 import marcinlowercase.a.core.function.isBubbleMode
+import marcinlowercase.a.core.function.registerPointerIconOverlay
 import marcinlowercase.a.ui.viewmodel.LocalBrowserViewModel
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
@@ -257,6 +260,15 @@ fun BackSquare(
                     .graphicsLayer {
                         alpha = squareAlpha.value
                     }
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .registerPointerIconOverlay(
+                        viewModel,
+                        "back_square",
+                        enabled = !uiState.value.isBottomPanelVisible &&
+                            !uiState.value.isOnFullscreenVideo &&
+                            !uiState.value.isOtherPanelVisible &&
+                            !viewModel.isStandaloneMode.value
+                    )
                     .pointerInput(activeSession, uiState.value.isCursorMode) {
                         if (!uiState.value.isCursorMode) awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)

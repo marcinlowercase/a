@@ -46,10 +46,13 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import kotlin.math.roundToInt
+import marcinlowercase.a.core.function.registerPointerIconOverlay
 import marcinlowercase.a.core.function.rememberAnchoredDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -1648,6 +1651,7 @@ fun BottomPanel(
                                         settings.value.cornerRadiusForLayer(3).dp
                                     )
                                 )
+                                .pointerHoverIcon(PointerIcon.Hand)
                                 .clickable { onSuggestionClick(suggestion) }
                                 .padding(vertical = settings.value.padding.dp)
                                 .padding(horizontal = settings.value.cornerRadiusForLayer(3).dp)
@@ -1741,7 +1745,7 @@ fun BottomPanel(
                             horizontalArrangement = Arrangement.spacedBy(settings.value.padding.dp)
                         ) {
                             var wasIconFieldFocused by remember { mutableStateOf(false) }
-                            Box(modifier = Modifier.weight(1f)) {
+                            Box(modifier = Modifier.weight(1f).pointerHoverIcon(PointerIcon.Text)) {
                                 TextField(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1857,9 +1861,17 @@ fun BottomPanel(
                         }
                     }
 
+                    val isNonUrlTextInput = uiState.value.isFindInPageVisible ||
+                        uiState.value.isPinningApp ||
+                        uiState.value.isCreatingProfile ||
+                        uiState.value.isRenamingProfile
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .pointerHoverIcon(
+                                if (isNonUrlTextInput) PointerIcon.Text else PointerIcon.Hand,
+                                overrideDescendants = !isNonUrlTextInput
+                            )
                             .then(urlBarModifier)
                             .onSizeChanged { size ->
                                 if (isFloatingLayout && size.height > 0) {
@@ -2464,7 +2476,9 @@ fun BottomPanel(
                                         end = if (isOuterPillMode || !isUrlBarOnRight) 0.dp else settings.value.padding.dp
                                     )
                                     .clip(RoundedCornerShape(settings.value.cornerRadiusForLayer(1).dp))
-                                    .background(MaterialTheme.colorScheme.surfaceContainer),
+                                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                                    .pointerHoverIcon(PointerIcon.Default)
+                                    .registerPointerIconOverlay(viewModel, "double_drawer", enabled = isBottomBarShowing),
                                 verticalAlignment = Alignment.Bottom
                             ) {
                                 if (isUrlBarOnRight) {
@@ -2588,6 +2602,8 @@ fun BottomPanel(
                                         .padding(horizontal = settings.value.padding.dp)
                                         .clip(RoundedCornerShape(settings.value.cornerRadiusForLayer(1).dp))
                                         .background(MaterialTheme.colorScheme.surfaceContainer)
+                                        .pointerHoverIcon(PointerIcon.Default)
+                                        .registerPointerIconOverlay(viewModel, "double_url_half", enabled = isBottomBarShowing)
                                         .anchoredDraggable(
                                             state = landscapeAppsDraggableState,
                                             orientation = Orientation.Vertical,
@@ -2780,6 +2796,12 @@ fun BottomPanel(
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(settings.value.cornerRadiusForLayer(1).dp))
                                                 .background(MaterialTheme.colorScheme.surfaceContainer)
+                                                .pointerHoverIcon(PointerIcon.Default)
+                                                .registerPointerIconOverlay(
+                                                    viewModel,
+                                                    "double_tabs_half",
+                                                    enabled = isBottomBarShowing && effectiveAnyRightPanelVisible
+                                                )
                                         ) {
                                             LoadingIndicator(isVisibleOverride = heldLoadingInTabsHalf)
                                             ConfirmationPanel(isVisibleOverride = heldConfirmRight)
@@ -2900,6 +2922,12 @@ fun BottomPanel(
                         )
                         .clip(RoundedCornerShape(settings.value.cornerRadiusForLayer(1).dp))
                         .background(MaterialTheme.colorScheme.surfaceContainer)
+                        .pointerHoverIcon(PointerIcon.Default)
+                        .registerPointerIconOverlay(
+                            viewModel,
+                            "bottom_panel",
+                            enabled = uiState.value.appState == AppState.REGULAR && uiState.value.isBottomPanelVisible
+                        )
                         .anchoredDraggable(
                             state = draggableState,
                             orientation = Orientation.Vertical,

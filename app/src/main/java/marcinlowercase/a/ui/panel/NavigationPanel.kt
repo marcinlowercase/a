@@ -28,6 +28,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
@@ -188,6 +190,7 @@ fun NavigationItem(
                 )
             )
             .background(refreshColor)
+            .then(if (visibility) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
             .clickable{
                 val currentTab = viewModel.activeTab
                 val poolSession = currentTab?.let { viewModel.geckoManager.peekSession(it.id) }

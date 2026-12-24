@@ -37,6 +37,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
@@ -243,6 +245,7 @@ fun ContextMenuPanel(
                                     color = if (contextMenuPanelPagerState.currentPage == 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.surfaceContainer,
                                     shape = CircleShape
                                 )
+                                .pointerHoverIcon(PointerIcon.Hand)
                                 .clickable(onClick = {
                                     coroutineScope.launch {
                                         contextMenuPanelPagerState.animateScrollToPage(0)
@@ -277,6 +280,7 @@ fun ContextMenuPanel(
                                     color = if (contextMenuPanelPagerState.currentPage == 1) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.surfaceContainer,
                                     shape = CircleShape
                                 )
+                                .pointerHoverIcon(PointerIcon.Hand)
                                 .clickable(onClick = {
                                     coroutineScope.launch {
                                         contextMenuPanelPagerState.animateScrollToPage(1)
@@ -377,6 +381,7 @@ fun ContextMenuPanel(
                                         )
                                     )
                                     .background(MaterialTheme.colorScheme.onSurface)
+                                    .pointerHoverIcon(PointerIcon.Hand)
                                     //                            .clickable(onClick = action)
                                     .pointerInput(Unit) {
                                         // 1. CAPTURE the CoroutineScope provided by pointerInput

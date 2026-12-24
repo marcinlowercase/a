@@ -6,6 +6,7 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.PointerIcon
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
@@ -26,6 +27,8 @@ class SafeGeckoView(context: Context) : GeckoView(context) {
     var shouldKeepSessionActive: (() -> Boolean)? = null
     var onImeAnimationStateChanged: ((Int) -> Unit)? = null
     var onPreImeKeyEvent: ((KeyEvent) -> Boolean)? = null
+    var shouldSuppressPointerIcon: ((winX: Float, winY: Float) -> Boolean)? = null
+    private val pointerWindowLocation = IntArray(2)
     private var activeImeAnimCount = 0
     private var lastWindowVisibility = VISIBLE
     private lateinit var observedHolders: MutableSet<SurfaceHolder>
@@ -180,6 +183,19 @@ class SafeGeckoView(context: Context) : GeckoView(context) {
     override fun dispatchKeyEventPreIme(event: KeyEvent): Boolean {
         if (onPreImeKeyEvent?.invoke(event) == true) return true
         return super.dispatchKeyEventPreIme(event)
+    }
+
+    override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon? {
+        if (pointerIndex in 0 until event.pointerCount) {
+            getLocationInWindow(pointerWindowLocation)
+            val winX = pointerWindowLocation[0] + event.getX(pointerIndex)
+            val winY = pointerWindowLocation[1] + event.getY(pointerIndex)
+            // yield pointer icon to compose overlays drawn above geckoview
+            if (shouldSuppressPointerIcon?.invoke(winX, winY) == true) {
+                return null
+            }
+        }
+        return super.onResolvePointerIcon(event, pointerIndex)
     }
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {

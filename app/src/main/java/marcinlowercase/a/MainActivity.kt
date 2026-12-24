@@ -107,6 +107,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -178,6 +180,7 @@ import marcinlowercase.a.core.function.extractEdgeColorsFromBitmap
 import marcinlowercase.a.core.function.getCurrentDisplayId
 import marcinlowercase.a.core.function.hasPhysicalKeyboardConnected
 import marcinlowercase.a.core.function.parseHexColorOrNull
+import marcinlowercase.a.core.function.registerPointerIconOverlay
 import marcinlowercase.a.core.function.rememberAnchoredDraggableState
 import marcinlowercase.a.core.function.resolveWindowMode
 import marcinlowercase.a.core.function.shouldUseFullscreenTextInput
@@ -4847,6 +4850,9 @@ fun BrowserScreen(
                                                                 onPreImeKeyEvent = { event ->
                                                                     viewModel.keyboardShortcutManager.handlePreImeKeyEvent(event, viewModel)
                                                                 }
+                                                                shouldSuppressPointerIcon = { winX, winY ->
+                                                                    viewModel.isPointOverComposeOverlay(winX, winY)
+                                                                }
                                                                 shouldKeepSessionActive = {
                                                                     settingsState.value.isEnabledBackgroundPlayback &&
                                                                         session?.let { s ->
@@ -4962,6 +4968,9 @@ fun BrowserScreen(
                                                             }
                                                             geckoView.onPreImeKeyEvent = { event ->
                                                                 viewModel.keyboardShortcutManager.handlePreImeKeyEvent(event, viewModel)
+                                                            }
+                                                            geckoView.shouldSuppressPointerIcon = { winX, winY ->
+                                                                viewModel.isPointOverComposeOverlay(winX, winY)
                                                             }
                                                             geckoViewRef.value = geckoView
                                                             mainActivity.activeGeckoView = geckoView
@@ -5122,7 +5131,13 @@ fun BrowserScreen(
                                 .padding(bottom = floatingPanelBottomPadding)
 
                         ) {
-                            DateTimePickerPanel()
+                            Box(
+                                modifier = Modifier
+                                    .pointerHoverIcon(PointerIcon.Default)
+                                    .registerPointerIconOverlay(viewModel, "date_time_picker", enabled = viewModel.dateTimeState.value != null)
+                            ) {
+                                DateTimePickerPanel()
+                            }
                         }
 
                         AnimatedVisibility(
@@ -5136,7 +5151,13 @@ fun BrowserScreen(
                                 .padding(bottom = floatingPanelBottomPadding)
 
                         ) {
-                            ChoicePanel()
+                            Box(
+                                modifier = Modifier
+                                    .pointerHoverIcon(PointerIcon.Default)
+                                    .registerPointerIconOverlay(viewModel, "choice_panel", enabled = viewModel.choiceState.value != null)
+                            ) {
+                                ChoicePanel()
+                            }
                         }
 
                         AnimatedVisibility(
@@ -5149,8 +5170,13 @@ fun BrowserScreen(
                                 .padding(bottom = settings.padding.dp)
                                 .padding(bottom = floatingPanelBottomPadding)
                         ) {
-                            ColorPickerPanel()
-
+                            Box(
+                                modifier = Modifier
+                                    .pointerHoverIcon(PointerIcon.Default)
+                                    .registerPointerIconOverlay(viewModel, "color_picker", enabled = viewModel.colorState.value != null)
+                            ) {
+                                ColorPickerPanel()
+                            }
                         }
 
                         val controlOption = remember { mutableStateOf(MediaControlOption.TIME) }

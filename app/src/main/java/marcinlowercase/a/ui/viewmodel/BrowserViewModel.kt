@@ -3353,6 +3353,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val lastMousePosition = mutableStateOf<Offset?>(null)
     val bottomPanelCursorAnchor = mutableStateOf<Offset?>(null)
     val floatingUrlBarHeightPx = mutableFloatStateOf(0f)
+    private val pointerIconOverlayRects = HashMap<String, androidx.compose.ui.geometry.Rect>()
+
+    fun setPointerIconOverlayRect(key: String, rect: androidx.compose.ui.geometry.Rect?) {
+        if (rect == null || rect.width <= 0f || rect.height <= 0f) {
+            pointerIconOverlayRects.remove(key)
+        } else {
+            pointerIconOverlayRects[key] = rect
+        }
+    }
+
+    fun isPointOverComposeOverlay(winX: Float, winY: Float): Boolean {
+        val point = Offset(winX, winY)
+        return pointerIconOverlayRects.values.any { it.contains(point) }
+    }
+
     val windowSize = mutableStateOf(IntSize.Zero)
     val windowSizeDp = mutableStateOf(IntSize.Zero)
     val activeDisplayId = mutableIntStateOf(0)

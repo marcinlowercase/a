@@ -24,6 +24,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -92,6 +94,7 @@ fun MediaPanel(
                     .weight(1f)
                     .heightIn(min = settings.value.heightForLayer(3).dp)
                     .clip(RoundedCornerShape(settings.value.cornerRadiusForLayer(3).dp))
+                    .pointerHoverIcon(PointerIcon.Hand)
                     .clickable { viewModel.jumpToActiveMediaTab() }
                     .padding(horizontal = settings.value.padding.dp)
                     .padding(start = settings.value.cornerRadiusForLayer(3).dp),

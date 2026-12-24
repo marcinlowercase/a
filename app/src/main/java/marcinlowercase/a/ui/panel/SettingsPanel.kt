@@ -44,6 +44,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
@@ -176,6 +178,7 @@ fun SliderSetting(
                     )
                     .fillMaxHeight()
                     .background(MaterialTheme.colorScheme.onSurface)
+                    .pointerHoverIcon(PointerIcon.Hand)
                     .defaultMinSize(
                         minWidth = settings.value.heightForLayer(3).dp
                     )
@@ -477,6 +480,7 @@ fun TextSetting(
                     )
                     .fillMaxHeight()
                     .background(MaterialTheme.colorScheme.onSurface)
+                    .pointerHoverIcon(PointerIcon.Hand)
                     .defaultMinSize(
                         minWidth = settings.value.heightForLayer(3).dp
                     )
@@ -652,6 +656,7 @@ fun MultipleOptionSetting(
                     )
                     .fillMaxHeight()
                     .background(MaterialTheme.colorScheme.onSurface)
+                    .pointerHoverIcon(PointerIcon.Hand)
                     .defaultMinSize(
                         minWidth = settings.value.heightForLayer(3).dp
                     )

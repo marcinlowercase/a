@@ -34,6 +34,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -75,6 +77,7 @@ fun NewTabButton(
                         settings.value.cornerRadiusForLayer(3).dp
                     )
                 )
+                .pointerHoverIcon(PointerIcon.Hand)
                 .clickable(onClick = onClick)
                 .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.2f))
                 .height(
@@ -118,6 +121,7 @@ fun TabItem(
     ) {
         Row(
             modifier = Modifier
+                .pointerHoverIcon(PointerIcon.Hand)
                 .pointerInput(Unit) {
                     detectTapGestures(
                         onTap = { currentOnClick() },
