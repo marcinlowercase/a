@@ -3803,6 +3803,7 @@ fun BrowserScreen(
                         } else {
                             val previous = viewModel.pendingPermissionRequest.value
                             if (previous != null && previous !== request) {
+                                viewModel.pendingPermissionRequest.value = null
                                 previous.onResult(emptyMap(), viewModel.pendingPermissionRequest)
                             }
                             viewModel.pendingPermissionRequest.value = request
@@ -3811,6 +3812,7 @@ fun BrowserScreen(
                     } else {
                         val previous = viewModel.pendingPermissionRequest.value
                         if (previous != null && previous !== request) {
+                            viewModel.pendingPermissionRequest.value = null
                             previous.onResult(emptyMap(), viewModel.pendingPermissionRequest)
                         }
                         viewModel.pendingPermissionRequest.value = request
@@ -3823,8 +3825,8 @@ fun BrowserScreen(
                             val requestHost = request.origin.toUri().host
 
                             if (newHost != requestHost) {
-                                request.onResult(emptyMap(), viewModel.pendingPermissionRequest)
                                 viewModel.pendingPermissionRequest.value = null
+                                request.onResult(emptyMap(), viewModel.pendingPermissionRequest)
                             }
                         }
 

@@ -393,6 +393,7 @@ fun BottomPanel(
                             if (morphJobId == myJobId && !currentShouldShowPanel && viewModel.bottomPanelOpenRequestSeq.intValue == lastHandledOpenSeq) {
                                 keepMountedForMorph = false
                                 viewModel.isBottomPanelMorphMounted.value = false
+                                heldUrlBarVisible = false
                                 if (!viewModel.uiState.value.isUrlBarVisible) {
                                     viewModel.updateUI { it.copy(isTabsPanelVisible = false) }
                                 }
@@ -433,6 +434,7 @@ fun BottomPanel(
                         if (morphJobId == myJobId && !currentShouldShowPanel && viewModel.bottomPanelOpenRequestSeq.intValue == lastHandledOpenSeq) {
                             keepMountedForMorph = false
                             viewModel.isBottomPanelMorphMounted.value = false
+                            heldUrlBarVisible = false
                             if (!viewModel.uiState.value.isUrlBarVisible) {
                                 viewModel.updateUI { it.copy(isTabsPanelVisible = false) }
                             }
@@ -1993,16 +1995,20 @@ fun BottomPanel(
             AnimatedVisibility(
                 modifier = Modifier,
                 visible = effectiveIsUrlBarVisible && !viewModel.isStandaloneMode.value,
-                enter =
-                    if (uiState.value.isIndependentPanelVisible())
+                enter = when {
+                    !isPanelVisiblyMounted || isMorphAnimating || morphAnim.value < 0.999f -> EnterTransition.None
+                    uiState.value.isIndependentPanelVisible() ->
                         expandVertically(tween(settings.value.animationSpeedForLayer(1))) +
                             fadeIn(tween(settings.value.animationSpeedForLayer(1)))
-                    else
-                        fadeIn(tween(settings.value.animationSpeedForLayer(1))),
-                exit = if (uiState.value.isIndependentPanelVisible())
-                    shrinkVertically(tween(settings.value.animationSpeedForLayer(1))) +
-                        fadeOut(tween(settings.value.animationSpeedForLayer(1)))
-                else fadeOut(tween(settings.value.animationSpeedForLayer(1)))
+                    else -> fadeIn(tween(settings.value.animationSpeedForLayer(1)))
+                },
+                exit = when {
+                    !isPanelVisiblyMounted || isMorphAnimating || morphAnim.value < 0.999f -> ExitTransition.None
+                    uiState.value.isIndependentPanelVisible() || viewModel.contextMenuData.value != null ->
+                        shrinkVertically(tween(settings.value.animationSpeedForLayer(1))) +
+                            fadeOut(tween(settings.value.animationSpeedForLayer(1)))
+                    else -> fadeOut(tween(settings.value.animationSpeedForLayer(1)))
+                }
             ) {
                 val pendingUrlFocusAction by viewModel.keyboardShortcutManager.pendingUrlFocusAction.collectAsState()
                 LaunchedEffect(pendingUrlFocusAction, useFullscreenTextInput) {
@@ -2916,10 +2922,12 @@ fun BottomPanel(
                         var heldTextEditRight by remember { mutableStateOf(isTextEditRightVisible) }
                         var heldLoadingInTabsHalf by remember { mutableStateOf(showLoadingInTabsHalf) }
                         var heldDescriptionInTabsHalf by remember { mutableStateOf(showDescriptionInTabsHalf) }
+                        var effectiveHasUrlHalfPanelVisible by remember { mutableStateOf(hasUrlHalfPanelVisible) }
                         var effectiveAnyRightPanelVisible by remember { mutableStateOf(anyRightPanelVisible) }
 
                         // preserve last visible panel while sliding out to bottom and avoid double slide on full bar exit
                         if (isBottomBarShowing) {
+                            effectiveHasUrlHalfPanelVisible = hasUrlHalfPanelVisible
                             effectiveAnyRightPanelVisible = anyRightPanelVisible
                             if (anyRightPanelVisible) {
                                 heldConfirmRight = isConfirmRightVisible
@@ -2985,8 +2993,19 @@ fun BottomPanel(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = settings.value.padding.dp)
+                                        // keep subtree warm without drawing a blank left column when only right-side panels are open
+                                        .layout { measurable, constraints ->
+                                            val placeable = measurable.measure(constraints)
+                                            if (!effectiveHasUrlHalfPanelVisible) {
+                                                layout(0, 0) {}
+                                            } else {
+                                                layout(placeable.width, placeable.height) {
+                                                    placeable.place(0, 0)
+                                                }
+                                            }
+                                        }
                                         .onGloballyPositioned { coords ->
-                                            if (coords.isAttached) {
+                                            if (coords.isAttached && effectiveHasUrlHalfPanelVisible) {
                                                 doubleUrlHalfBounds.value = coords.unclippedBoundsInWindow()
                                             }
                                         }
@@ -3019,7 +3038,11 @@ fun BottomPanel(
                                                 .clip(RoundedCornerShape(settings.value.cornerRadiusForLayer(1).dp))
                                                 .background(MaterialTheme.colorScheme.surfaceContainer)
                                                 .pointerHoverIcon(PointerIcon.Default)
-                                                .registerPointerIconOverlay(viewModel, "double_url_half", enabled = isBottomBarShowing)
+                                                .registerPointerIconOverlay(
+                                                    viewModel,
+                                                    "double_url_half",
+                                                    enabled = isBottomBarShowing && effectiveHasUrlHalfPanelVisible
+                                                )
                                                 .anchoredDraggable(
                                                     state = landscapeAppsDraggableState,
                                             orientation = Orientation.Vertical,
@@ -3282,7 +3305,10 @@ fun BottomPanel(
                                                                 viewModel.savePermissionDecision(domain, grantedMap)
                                                             }
                                                             request.onResult(grantedMap, viewModel.pendingPermissionRequest)
-                                                            viewModel.pendingPermissionRequest.value = null
+                                                            // preserve any chained follow-up request queued by onResult (e.g. camera -> microphone)
+                                                            if (viewModel.pendingPermissionRequest.value === request) {
+                                                                viewModel.pendingPermissionRequest.value = null
+                                                            }
                                                         } else if (request.permissionsToRequest.contains(Manifest.permission.CAMERA) ||
                                                             request.permissionsToRequest.contains(Manifest.permission.RECORD_AUDIO)
                                                         ) {
@@ -3613,7 +3639,10 @@ fun BottomPanel(
                                         viewModel.savePermissionDecision(domain, grantedMap)
                                     }
                                     request.onResult(grantedMap, viewModel.pendingPermissionRequest)
-                                    viewModel.pendingPermissionRequest.value = null
+                                    // preserve any chained follow-up request queued by onResult (e.g. camera -> microphone)
+                                    if (viewModel.pendingPermissionRequest.value === request) {
+                                        viewModel.pendingPermissionRequest.value = null
+                                    }
                                 } else if (request.permissionsToRequest.contains(Manifest.permission.CAMERA) ||
                                     request.permissionsToRequest.contains(Manifest.permission.RECORD_AUDIO)
                                 ) {

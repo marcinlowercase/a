@@ -600,8 +600,10 @@ class CustomPermissionDelegate(
 
         }
         val permissionName = context.getString(R.string.desc_permission_camera)
+        val completed = AtomicBoolean(false)
+        lateinit var cameraRequest: CustomPermissionRequest
 
-        val cameraRequest = CustomPermissionRequest(
+        cameraRequest = CustomPermissionRequest(
             origin = uri,
             title = permissionName,
             rationale = "$uri wants to use your camera.",
@@ -609,11 +611,19 @@ class CustomPermissionDelegate(
             iconResDeny = R.drawable.ic_camera_off,
             permissionsToRequest = listOf(Manifest.permission.CAMERA),
             onResult = { permissionsMap, pendingRequest ->
-                // Step 1 Result: Camera permission granted or denied
+                if (!completed.compareAndSet(false, true)) return@CustomPermissionRequest
+                val wasSuperseded = pendingRequest.value !== cameraRequest
+                if (!wasSuperseded) {
+                    pendingRequest.value = null
+                } else {
+                    // reject without advancing to microphone when replaced by another request
+                    pendingMediaCallback?.reject()
+                    pendingMediaCallback = null
+                    originalVideoSources = null
+                    originalAudioSources = null
+                    return@CustomPermissionRequest
+                }
                 this.cameraPermissionGranted = permissionsMap.any { it.value }
-
-                // Step 2: Now ask for the microphone
-                //Log.i("PermissionRelated", "invoke camera, then microphone")
                 askForMicrophone(uri, audioDecision)
             },
             isSystemRequest = false,
@@ -645,7 +655,10 @@ class CustomPermissionDelegate(
             return
         }
         val permissionName = context.getString(R.string.desc_permission_microphone)
-        val microphoneRequest = CustomPermissionRequest(
+        val completed = AtomicBoolean(false)
+        lateinit var microphoneRequest: CustomPermissionRequest
+
+        microphoneRequest = CustomPermissionRequest(
             origin = uri,
             title = permissionName,
             rationale = "$uri wants to use your microphone.",
@@ -653,10 +666,9 @@ class CustomPermissionDelegate(
             iconResDeny = R.drawable.ic_mic_off,
             permissionsToRequest = listOf(Manifest.permission.RECORD_AUDIO),
             onResult = { permissionsMap, pendingRequest ->
-                // Step 2 Result: Microphone permission granted or denied
+                if (!completed.compareAndSet(false, true)) return@CustomPermissionRequest
                 val microphonePermissionGranted = permissionsMap.any { it.value }
 
-                // FINAL STEP: Combine results and call the original callback
                 val videoSource =
                     if (cameraPermissionGranted) originalVideoSources?.first() else null
                 val audioSource =
@@ -668,12 +680,13 @@ class CustomPermissionDelegate(
                     pendingMediaCallback?.reject()
                 }
 
-                // Clean up state to prevent memory leaks
                 pendingMediaCallback = null
                 originalVideoSources = null
                 originalAudioSources = null
 
-                pendingRequest.value = null
+                if (pendingRequest.value === microphoneRequest) {
+                    pendingRequest.value = null
+                }
             },
             isSystemRequest = false,
         )
