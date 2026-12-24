@@ -223,6 +223,12 @@ class KeyboardShortcutManager(private val context: Context) {
         cancelShiftTap()
 
         val shortcut = when {
+            // shift + esc sends the browser to home screen in the background
+            event.keyCode == KeyEvent.KEYCODE_ESCAPE &&
+                    !isCtrl && isShift && !isAlt && !isMeta -> {
+                BrowserShortcut.GO_HOME
+            }
+
             // esc only applies while url bar, icon field, or landscape overlay is focused
             event.keyCode == KeyEvent.KEYCODE_ESCAPE &&
                     !isCtrl && !isShift && !isAlt && !isMeta &&
@@ -578,6 +584,12 @@ class KeyboardShortcutManager(private val context: Context) {
                         isBottomPanelVisible = true
                     )
                 }
+            }
+
+            BrowserShortcut.GO_HOME -> {
+                _pendingUrlFocusAction.value = null
+                _isPendingNewTab.value = false
+                _shortcutEvents.tryEmit(BrowserShortcut.GO_HOME)
             }
         }
     }

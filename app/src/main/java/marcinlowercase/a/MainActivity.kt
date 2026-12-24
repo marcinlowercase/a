@@ -4364,11 +4364,25 @@ fun BrowserScreen(
 
         LaunchedEffect(Unit) {
             viewModel.keyboardShortcutManager.shortcutEvents.collect { shortcut ->
-                if (shortcut == BrowserShortcut.CLOSE_TAB) {
-                    viewModel.activeTab?.let { viewModel.setTabLoading(it.id, false) }
-                    viewModel.closeActiveTab {
-                        exitWindowCleanly()
+                when (shortcut) {
+                    BrowserShortcut.CLOSE_TAB -> {
+                        viewModel.activeTab?.let { viewModel.setTabLoading(it.id, false) }
+                        viewModel.closeActiveTab {
+                            exitWindowCleanly()
+                        }
                     }
+
+                    BrowserShortcut.GO_HOME -> {
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
+                        val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+                            addCategory(Intent.CATEGORY_HOME)
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                        }
+                        activity.startActivity(homeIntent)
+                    }
+
+                    else -> {}
                 }
             }
         }
