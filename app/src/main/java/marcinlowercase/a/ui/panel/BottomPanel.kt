@@ -2195,7 +2195,7 @@ fun BottomPanel(
                         modifier = Modifier
                             .fillMaxWidth()
                             .pointerHoverIcon(
-                                if (isNonUrlTextInput) PointerIcon.Text else PointerIcon.Hand,
+                                if (isNonUrlTextInput) PointerIcon.Text else PointerIcon.Default,
                                 overrideDescendants = !isNonUrlTextInput
                             )
                             .then(urlBarModifier)

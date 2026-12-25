@@ -1826,6 +1826,9 @@ private fun FloatingMovePanelButton(
     val coroutineScope = rememberCoroutineScope()
     val currentIsOptionsOpen by rememberUpdatedState(isOptionsOpen)
     val handleCoordsRef = remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var isGrabbing by remember { mutableStateOf(false) }
+    val grabIcon = remember { PointerIcon(android.view.PointerIcon.TYPE_GRAB) }
+    val grabbingIcon = remember { PointerIcon(android.view.PointerIcon.TYPE_GRABBING) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -1850,7 +1853,7 @@ private fun FloatingMovePanelButton(
                 browserSettings = settings.value,
                 backgroundColor = MaterialTheme.colorScheme.secondaryContainer
             )
-            .pointerHoverIcon(PointerIcon.Hand)
+            .pointerHoverIcon(if (isGrabbing) grabbingIcon else grabIcon)
             .onGloballyPositioned { coords ->
                 if (coords.isAttached) {
                     handleCoordsRef.value = coords
@@ -1869,6 +1872,7 @@ private fun FloatingMovePanelButton(
                         return@awaitEachGesture
                     }
                     down.consume()
+                    isGrabbing = true
 
                     val startWinPos = handleCoordsRef.value
                         ?.takeIf { it.isAttached }
@@ -1937,6 +1941,7 @@ private fun FloatingMovePanelButton(
                             }
                         }
                     } finally {
+                        isGrabbing = false
                         if (longPressJob.isActive) {
                             longPressJob.cancel()
                         }
