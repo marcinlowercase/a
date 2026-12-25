@@ -2257,27 +2257,17 @@ fun BrowserScreen(
     var shakeTrigger by remember { mutableIntStateOf(0) }
 
     suspend fun hideBackSquare(blinkEffect: Boolean = true) {
-        val idle = settings.backSquareIdleOpacity
-        if (blinkEffect) {
-            val peak = 1f
-
-            if (isShakeHighlightActive) return
-            squareAlpha.animateTo(peak)
-
-            delay(400.milliseconds)
-            if (isShakeHighlightActive) return
-
-            repeat(2) {
-                if (isShakeHighlightActive) return
-                squareAlpha.animateTo(idle, animationSpec = tween(300))
-                if (isShakeHighlightActive) return
-                squareAlpha.animateTo(peak, animationSpec = tween(300))
-            }
-        } else {
-            delay(200.milliseconds)
-        }
         if (isShakeHighlightActive) return
-        squareAlpha.animateTo(idle, animationSpec = tween(400))
+        if (blinkEffect) {
+            squareAlpha.snapTo(1f)
+        }
+        // wait two seconds then fade smoothly to idle opacity
+        delay(300.milliseconds)
+        if (isShakeHighlightActive) return
+        squareAlpha.animateTo(
+            targetValue = settingsState.value.backSquareIdleOpacity,
+            animationSpec = tween(400)
+        )
     }
 // animate panel whenever state changes or mid-drag disable leaves offset away from target
     LaunchedEffect(
@@ -4545,19 +4535,13 @@ fun BrowserScreen(
                 viewModel.geckoManager.cancelPendingLeaveRequest()
             }
         }
-        // This effect will re-launch whenever isBottomPanelVisible changes.
-        LaunchedEffect(uiState.value.isBottomPanelVisible) {
+        LaunchedEffect(uiState.value.isBottomPanelVisible, viewModel.isBottomPanelMorphMounted.value) {
             Log.i("mrc", "isBottomPanelVisible Change")
             if (!uiState.value.isBottomPanelVisible) {
-                // -- The URL bar has just been hidden. Start the "show and blink" sequence. --
-
-                // a. Instantly appear with 0.6 opacity.
+                // wait for shrink morph to finish before starting two-second fade to idle
+                if (viewModel.isBottomPanelMorphMounted.value) return@LaunchedEffect
                 if (!uiState.value.isCursorMode) hideBackSquare()
-
-
-                // d. After blinking, fade out completely.
             } else {
-
                 if (!uiState.value.isFocusOnUrlTextField) {
                     geckoViewRef.value?.let { gv ->
                         gv.clearFocus()
@@ -4566,10 +4550,9 @@ fun BrowserScreen(
                         imm?.hideSoftInputFromWindow(gv.windowToken, 0)
                     }
                 }
-
-                hideBackSquare(false)
+                // hold full opacity behind the open panel so close morph lands seamlessly before fading to idle
+                squareAlpha.snapTo(1f)
             }
-
         }
         LaunchedEffect(settings.backSquareIdleOpacity) {
             if (!uiState.value.isBottomPanelVisible && !uiState.value.isCursorPadVisible && !isShakeHighlightActive) {

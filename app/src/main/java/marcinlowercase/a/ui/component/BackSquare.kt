@@ -11,8 +11,8 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -35,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -78,6 +79,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import marcinlowercase.a.R
+import marcinlowercase.a.core.enum_class.AppState
 import marcinlowercase.a.core.function.isBubbleMode
 import marcinlowercase.a.core.function.registerPointerIconOverlay
 import marcinlowercase.a.ui.viewmodel.LocalBrowserViewModel
@@ -265,11 +267,59 @@ fun BackSquare(
         !uiState.value.isOnFullscreenVideo &&
         !uiState.value.isOtherPanelVisible &&
         !viewModel.isStandaloneMode.value
+    val isPanelActiveOrMorphing = uiState.value.isBottomPanelVisible ||
+        viewModel.isBottomPanelMorphMounted.value
+    var hadBackSquareOnScreen by remember { mutableStateOf(false) }
+    // keep a plain iconless back square for the handoff frame before the morph mounts
+    val isOpeningHandoff = hadBackSquareOnScreen &&
+        uiState.value.appState == AppState.REGULAR &&
+        uiState.value.isBottomPanelVisible &&
+        !viewModel.isBottomPanelMorphMounted.value
+    val isBackSquareBoxVisible = (!isPanelActiveOrMorphing || isOpeningHandoff) &&
+        !uiState.value.isOnFullscreenVideo &&
+        !uiState.value.isOtherPanelVisible &&
+        !viewModel.isStandaloneMode.value
+
+    SideEffect {
+        hadBackSquareOnScreen = isBackSquareBoxVisible
+    }
+
+    // keep frame animation hoisted so closing-tail icon and idle back square share the same frame
+    val frames = remember {
+        listOf(
+            R.drawable.lob2_a00,
+            R.drawable.lob2_a01,
+            R.drawable.lob2_a02,
+            R.drawable.lob2_a03,
+            R.drawable.lob2_a04,
+            R.drawable.lob2_a05,
+            R.drawable.lob2_a06,
+            R.drawable.lob2_a07,
+        )
+    }
+    var currentFrameIndex by remember { mutableIntStateOf(0) }
+    val currentDelayMillis = remember { Animatable(100f) }
+
+    LaunchedEffect(uiState.value.isLoading) {
+        val targetDelay = if (uiState.value.isLoading) 40f else 100f
+        currentDelayMillis.animateTo(
+            targetValue = targetDelay,
+            animationSpec = tween(durationMillis = if (uiState.value.isLoading) 40 else 5000)
+        )
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(currentDelayMillis.value.toLong().milliseconds)
+            currentFrameIndex = (currentFrameIndex + 1) % frames.size
+        }
+    }
+
     AnimatedVisibility(
-        visible = isBackSquareInteractive,
+        visible = isBackSquareBoxVisible,
         modifier = Modifier.fillMaxSize(),
-        enter = fadeIn(tween(settings.value.animationSpeedForLayer(0))),
-        exit = fadeOut(tween(settings.value.animationSpeedForLayer(0)))
+        enter = EnterTransition.None,
+        exit = ExitTransition.None
     ) {
         Box(
             modifier = Modifier.fillMaxSize(),
@@ -286,7 +336,7 @@ fun BackSquare(
                     .animateContentSize(tween(settings.value.animationSpeedForLayer(1)))
                     .size(settings.value.heightForLayer(1).dp)
                     .graphicsLayer {
-                        alpha = squareAlpha.value
+                        alpha = if (isOpeningHandoff) 1f else squareAlpha.value
                     }
                     .registerPointerIconOverlay(
                         viewModel,
@@ -433,7 +483,10 @@ fun BackSquare(
                                 }
 
                                 coroutineScope.launch {
-                                    squareAlpha.animateTo(currentSettings.backSquareIdleOpacity)
+                                    squareAlpha.animateTo(
+                                        targetValue = currentSettings.backSquareIdleOpacity,
+                                        animationSpec = tween(400)
+                                    )
                                 }
                             } else {
                                 // tap or short-drag path
@@ -637,49 +690,56 @@ fun BackSquare(
                     .background(MaterialTheme.colorScheme.surfaceContainer),
                 contentAlignment = Alignment.Center
             ) {
-                // 1. Put all 8 of your static frame images inside res/drawable
-                val frames = remember {
-                    listOf(
-                        R.drawable.lob2_a00,
-                        R.drawable.lob2_a01,
-                        R.drawable.lob2_a02,
-                        R.drawable.lob2_a03,
-                        R.drawable.lob2_a04,
-                        R.drawable.lob2_a05,
-                        R.drawable.lob2_a06,
-                        R.drawable.lob2_a07,
-                    )
-                }
-
-                var currentFrameIndex by remember { mutableIntStateOf(0) }
-
-                // 1. Animatable delay to smoothly ramp the speed up and down
-                val currentDelayMillis = remember { Animatable(100f) }
-
-                // smoothly ease frame delay between normal and loading states
-                LaunchedEffect(uiState.value.isLoading) {
-                    val targetDelay = if (uiState.value.isLoading) 40f else 100f
-                    currentDelayMillis.animateTo(
-                        targetValue = targetDelay,
-                        animationSpec = tween(durationMillis = if (uiState.value.isLoading) 40 else 5000)
-                    )
-                }
-
-                // 3. Continuously advance frames using the dynamically changing delay
-                LaunchedEffect(Unit) {
-                    while (true) {
-                        delay(currentDelayMillis.value.toLong().milliseconds)
-                        currentFrameIndex = (currentFrameIndex + 1) % frames.size
-                    }
-                }
-
                 Icon(
                     painter = painterResource(id = frames[currentFrameIndex]),
                     contentDescription = "Open Menu",
                     tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(settings.value.heightForLayer(3).dp)
+                    modifier = Modifier
+                        .size(settings.value.heightForLayer(3).dp)
+                        .graphicsLayer {
+                            alpha = if (isBackSquareInteractive && !isOpeningHandoff) 1f else 0f
+                        }
                 )
             }
+        }
+    }
+
+    // reveal icon dead-center inside the final plain-color stretch of the shrink morph
+    val isClosingTailIconVisible = !uiState.value.isBottomPanelVisible &&
+        viewModel.isBottomPanelMorphMounted.value &&
+        !uiState.value.isOnFullscreenVideo &&
+        !uiState.value.isOtherPanelVisible &&
+        !viewModel.isStandaloneMode.value
+    if (isClosingTailIconVisible) {
+        Box(
+            modifier = Modifier
+                .offset {
+                    IntOffset(
+                        backSquareOffsetX.value.roundToInt(),
+                        backSquareOffsetY.value.roundToInt()
+                    )
+                }
+                .size(settings.value.heightForLayer(1).dp)
+                .graphicsLayer {
+                    val t = viewModel.bottomPanelMorphProgress.floatValue
+                    val panelCenter = viewModel.closingMorphPanelCenterWin
+                    val iconRect = viewModel.backSquareRectWin
+                    if (t <= 0.12f && panelCenter != null && iconRect != null) {
+                        translationX = (panelCenter.x - iconRect.center.x) * t
+                        translationY = (panelCenter.y - iconRect.center.y) * t
+                        alpha = ((0.12f - t) / 0.08f).coerceIn(0f, 1f)
+                    } else {
+                        alpha = 0f
+                    }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                painter = painterResource(id = frames[currentFrameIndex]),
+                contentDescription = "Open Menu",
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(settings.value.heightForLayer(3).dp)
+            )
         }
     }
     }

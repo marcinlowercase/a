@@ -287,6 +287,7 @@ fun BottomPanel(
         var morphJobId = 0
         var currentMorphTarget: Boolean? = null
         viewModel.isBottomPanelMorphMounted.value = keepMountedForMorph
+        viewModel.bottomPanelMorphProgress.floatValue = morphAnim.value
 
         snapshotFlow {
             arrayOf<Any>(
@@ -317,6 +318,7 @@ fun BottomPanel(
                 keepMountedForMorph = false
                 viewModel.isBottomPanelMorphMounted.value = false
                 morphAnim.snapTo(1f)
+                viewModel.bottomPanelMorphProgress.floatValue = 1f
                 return@collect
             }
 
@@ -348,6 +350,7 @@ fun BottomPanel(
                     keepMountedForMorph = true
                     viewModel.isBottomPanelMorphMounted.value = true
                     morphAnim.snapTo(1f)
+                    viewModel.bottomPanelMorphProgress.floatValue = 1f
                     return@collect
                 }
 
@@ -362,10 +365,12 @@ fun BottomPanel(
                     try {
                         if (startingFromClosed) {
                             morphAnim.snapTo(0f)
+                            viewModel.bottomPanelMorphProgress.floatValue = 0f
                             withFrameNanos {}
                         }
                         if (curSpeed <= 0) {
                             morphAnim.snapTo(1f)
+                            viewModel.bottomPanelMorphProgress.floatValue = 1f
                         } else {
                             val remainingMs = (curSpeed * (1f - morphAnim.value)).roundToInt().coerceAtLeast(1)
                             morphAnim.animateTo(
@@ -374,13 +379,16 @@ fun BottomPanel(
                                     durationMillis = remainingMs,
                                     easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
                                 )
-                            )
+                            ) {
+                                viewModel.bottomPanelMorphProgress.floatValue = value
+                            }
                         }
                         // only used when open and close both arrived before the first frame
                         if (morphJobId == myJobId && !currentShouldShowPanel) {
                             currentMorphTarget = false
                             if (curSpeed <= 0) {
                                 morphAnim.snapTo(0f)
+                                viewModel.bottomPanelMorphProgress.floatValue = 0f
                             } else {
                                 morphAnim.animateTo(
                                     targetValue = 0f,
@@ -388,7 +396,9 @@ fun BottomPanel(
                                         durationMillis = curSpeed,
                                         easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
                                     )
-                                )
+                                ) {
+                                    viewModel.bottomPanelMorphProgress.floatValue = value
+                                }
                             }
                             if (morphJobId == myJobId && !currentShouldShowPanel && viewModel.bottomPanelOpenRequestSeq.intValue == lastHandledOpenSeq) {
                                 keepMountedForMorph = false
@@ -421,6 +431,7 @@ fun BottomPanel(
                     try {
                         if (curSpeed <= 0) {
                             morphAnim.snapTo(0f)
+                            viewModel.bottomPanelMorphProgress.floatValue = 0f
                         } else {
                             val remainingMs = (curSpeed * morphAnim.value).roundToInt().coerceAtLeast(1)
                             morphAnim.animateTo(
@@ -429,7 +440,9 @@ fun BottomPanel(
                                     durationMillis = remainingMs,
                                     easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
                                 )
-                            )
+                            ) {
+                                viewModel.bottomPanelMorphProgress.floatValue = value
+                            }
                         }
                         if (morphJobId == myJobId && !currentShouldShowPanel && viewModel.bottomPanelOpenRequestSeq.intValue == lastHandledOpenSeq) {
                             keepMountedForMorph = false
@@ -486,6 +499,7 @@ fun BottomPanel(
                 doubleDrawerBounds.value = null
                 doubleUrlHalfBounds.value = null
                 doubleTabsHalfBounds.value = null
+                viewModel.closingMorphPanelCenterWin = null
             }
         }
         val clipboard = LocalClipboard.current
@@ -3006,7 +3020,9 @@ fun BottomPanel(
                                         }
                                         .onGloballyPositioned { coords ->
                                             if (coords.isAttached && effectiveHasUrlHalfPanelVisible) {
-                                                doubleUrlHalfBounds.value = coords.unclippedBoundsInWindow()
+                                                val rect = coords.unclippedBoundsInWindow()
+                                                doubleUrlHalfBounds.value = rect
+                                                viewModel.closingMorphPanelCenterWin = rect.center
                                             }
                                         }
                                 ) {
@@ -3239,7 +3255,11 @@ fun BottomPanel(
                                                 .fillMaxWidth()
                                                 .onGloballyPositioned { coords ->
                                                     if (coords.isAttached) {
-                                                        doubleTabsHalfBounds.value = coords.unclippedBoundsInWindow()
+                                                        val rect = coords.unclippedBoundsInWindow()
+                                                        doubleTabsHalfBounds.value = rect
+                                                        if (!effectiveHasUrlHalfPanelVisible) {
+                                                            viewModel.closingMorphPanelCenterWin = rect.center
+                                                        }
                                                     }
                                                 }
                                         ) {
@@ -3412,7 +3432,9 @@ fun BottomPanel(
                         )
                         .onGloballyPositioned { coords ->
                             if (coords.isAttached) {
-                                singlePanelBounds.value = coords.unclippedBoundsInWindow()
+                                val rect = coords.unclippedBoundsInWindow()
+                                singlePanelBounds.value = rect
+                                viewModel.closingMorphPanelCenterWin = rect.center
                             }
                         }
                 ) {

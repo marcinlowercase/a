@@ -3369,6 +3369,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     var floatingContainerMaxBottomWinPx: Float = 0f
     var floatingMoveHandleRectWin: androidx.compose.ui.geometry.Rect? = null
     var backSquareRectWin: androidx.compose.ui.geometry.Rect? = null
+    var closingMorphPanelCenterWin: Offset? = null
+    val bottomPanelMorphProgress = mutableFloatStateOf(0f)
     val bottomPanelOpenRequestSeq = mutableIntStateOf(0)
     val isBottomPanelMorphMounted = mutableStateOf(false)
     var lastOpenHadUrlBar: Boolean = true
