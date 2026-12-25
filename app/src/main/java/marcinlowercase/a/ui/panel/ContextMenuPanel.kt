@@ -2,6 +2,7 @@ package marcinlowercase.a.ui.panel
 
 import android.content.ClipData
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -51,6 +52,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import marcinlowercase.a.R
+import marcinlowercase.a.core.enum_class.AppState
 import marcinlowercase.a.core.enum_class.ContextMenuType
 import marcinlowercase.a.core.function.copyImageToClipboard
 import marcinlowercase.a.core.function.mouseHorizontalPagerScroll
@@ -68,16 +70,30 @@ fun ContextMenuPanel(
     isVisibleOverride: Boolean? = null,
 ) {
     val viewModel = LocalBrowserViewModel.current
+    val uiState = viewModel.uiState.collectAsState()
     val settings = viewModel.browserSettings.collectAsState()
     val clipboard = LocalClipboard.current
     val context = LocalContext.current
     val hapticFeedback = LocalHapticFeedback.current
 
+    val isStandalone = uiState.value.appState == AppState.REGULAR &&
+        (!uiState.value.isBottomPanelVisible || (
+            !uiState.value.isUrlBarVisible &&
+                !uiState.value.isPermissionPanelVisible &&
+                !uiState.value.isPromptPanelVisible &&
+                viewModel.confirmationState.value == null &&
+                viewModel.choiceState.value == null
+            ))
 
     AnimatedVisibility(
         visible = isVisibleOverride ?: (viewModel.contextMenuData.value != null),
         enter = expandVertically(tween(settings.value.animationSpeed.roundToInt())) + fadeIn(),
-        exit = shrinkVertically(tween(settings.value.animationSpeed.roundToInt())) + fadeOut()
+        // skip vertical shrink when closing with the bottom panel morph
+        exit = if (isStandalone) {
+            ExitTransition.None
+        } else {
+            shrinkVertically(tween(settings.value.animationSpeed.roundToInt())) + fadeOut()
+        }
     ) {
 
 

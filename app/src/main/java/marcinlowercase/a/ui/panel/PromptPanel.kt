@@ -1,6 +1,7 @@
 package marcinlowercase.a.ui.panel
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -49,6 +50,7 @@ import marcinlowercase.a.core.data_class.JsAlert
 import marcinlowercase.a.core.data_class.JsConfirm
 import marcinlowercase.a.core.data_class.JsDialogState
 import marcinlowercase.a.core.data_class.JsPrompt
+import marcinlowercase.a.core.enum_class.AppState
 import marcinlowercase.a.core.function.buttonSettingsForLayer
 import marcinlowercase.a.ui.viewmodel.LocalBrowserViewModel
 import org.mozilla.geckoview.GeckoView
@@ -68,25 +70,39 @@ fun PromptPanel(
     val settings = viewModel.browserSettings.collectAsState()
 
 
+    val isStandalone = uiState.value.appState == AppState.REGULAR &&
+        (!uiState.value.isBottomPanelVisible || (
+            !uiState.value.isUrlBarVisible &&
+                !uiState.value.isPermissionPanelVisible &&
+                viewModel.confirmationState.value == null &&
+                viewModel.contextMenuData.value == null &&
+                viewModel.choiceState.value == null
+            ))
+
     AnimatedVisibility(
         visible = isVisibleOverride ?: uiState.value.isPromptPanelVisible,
         enter = fadeIn(tween(settings.value.animationSpeedForLayer(1))),
-        exit = shrinkVertically(
-            tween(
-                settings.value.animationSpeedForLayer(1)
+        // skip vertical shrink when closing with the bottom panel morph
+        exit = if (isStandalone) {
+            ExitTransition.None
+        } else {
+            shrinkVertically(
+                tween(
+                    settings.value.animationSpeedForLayer(1)
+                )
+            ) + fadeOut(
+                tween(
+                    settings.value.animationSpeedForLayer(1)
+                )
             )
-        ) + fadeOut(
-            tween(
-                settings.value.animationSpeedForLayer(1)
-            )
-        )
+        }
     ) {
         val displayState = viewModel.jsDialogDisplayState.value ?: return@AnimatedVisibility
 
         // lock URL to dialog only when displayState appears
         val displayedUrl = remember(displayState) { viewModel.activeTab?.currentURL.orEmpty() }
-        var textInput by remember(state) {
-            mutableStateOf(if (state is JsPrompt) state.defaultValue else "")
+        var textInput by remember(displayState) {
+            mutableStateOf(if (displayState is JsPrompt) displayState.defaultValue else "")
         }
 
 

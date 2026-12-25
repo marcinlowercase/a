@@ -120,6 +120,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.focus.FocusManager
@@ -323,7 +324,11 @@ fun BottomPanel(
             }
 
             val shouldStartOpen = hasPendingOpen ||
-                (show && (!keepMountedForMorph || currentMorphTarget == false))
+                (show && (
+                    !keepMountedForMorph ||
+                        currentMorphTarget == false ||
+                        (currentMorphTarget == null && morphAnim.value < 0.999f)
+                    ))
             val shouldStartClose = !show && keepMountedForMorph && currentMorphTarget != false
 
             if (!shouldStartOpen && !shouldStartClose) {
@@ -386,7 +391,7 @@ fun BottomPanel(
                         // only used when open and close both arrived before the first frame
                         if (morphJobId == myJobId && !currentShouldShowPanel) {
                             currentMorphTarget = false
-                            if (curSpeed <= 0) {
+                            if (curSpeed <= 0 || morphAnim.value <= 0.001f) {
                                 morphAnim.snapTo(0f)
                                 viewModel.bottomPanelMorphProgress.floatValue = 0f
                             } else {
@@ -400,7 +405,13 @@ fun BottomPanel(
                                     viewModel.bottomPanelMorphProgress.floatValue = value
                                 }
                             }
-                            if (morphJobId == myJobId && !currentShouldShowPanel && viewModel.bottomPanelOpenRequestSeq.intValue == lastHandledOpenSeq) {
+                            val isLiveShowing = viewModel.uiState.value.appState == AppState.REGULAR &&
+                                viewModel.uiState.value.isBottomPanelVisible
+                            if (morphJobId == myJobId &&
+                                !currentShouldShowPanel &&
+                                !isLiveShowing &&
+                                viewModel.bottomPanelOpenRequestSeq.intValue == lastHandledOpenSeq
+                            ) {
                                 keepMountedForMorph = false
                                 viewModel.isBottomPanelMorphMounted.value = false
                                 heldUrlBarVisible = false
@@ -429,7 +440,7 @@ fun BottomPanel(
                 activeMorphJob = animScope.launch {
                     isMorphAnimating = true
                     try {
-                        if (curSpeed <= 0) {
+                        if (curSpeed <= 0 || morphAnim.value <= 0.001f) {
                             morphAnim.snapTo(0f)
                             viewModel.bottomPanelMorphProgress.floatValue = 0f
                         } else {
@@ -444,7 +455,13 @@ fun BottomPanel(
                                 viewModel.bottomPanelMorphProgress.floatValue = value
                             }
                         }
-                        if (morphJobId == myJobId && !currentShouldShowPanel && viewModel.bottomPanelOpenRequestSeq.intValue == lastHandledOpenSeq) {
+                        val isLiveShowing = viewModel.uiState.value.appState == AppState.REGULAR &&
+                            viewModel.uiState.value.isBottomPanelVisible
+                        if (morphJobId == myJobId &&
+                            !currentShouldShowPanel &&
+                            !isLiveShowing &&
+                            viewModel.bottomPanelOpenRequestSeq.intValue == lastHandledOpenSeq
+                        ) {
                             keepMountedForMorph = false
                             viewModel.isBottomPanelMorphMounted.value = false
                             heldUrlBarVisible = false
@@ -488,6 +505,27 @@ fun BottomPanel(
             derivedStateOf { morphAnim.value < 0.999f }
         }
         val isDrawerMorphing = usePixelMorph && (isMorphActive || isMorphAnimating || !shouldShowPanel)
+        val isMorphInterceptActive = usePixelMorph && isPanelVisiblyMounted && (isMorphActive || isMorphAnimating || !shouldShowPanel)
+        val currentHeldUrlBarVisible by rememberUpdatedState(heldUrlBarVisible)
+        val shouldReopenFromMorph: () -> Boolean = {
+            !viewModel.uiState.value.isBottomPanelVisible && currentHeldUrlBarVisible
+        }
+        val reopenFromClosingMorph: () -> Unit = {
+            if (!viewModel.uiState.value.isBottomPanelVisible && currentHeldUrlBarVisible) {
+                viewModel.lastOpenHadUrlBar = true
+                viewModel.bottomPanelOpenRequestSeq.intValue++
+                viewModel.updateUI {
+                    it.copy(
+                        isUrlBarVisible = true,
+                        isBottomPanelVisible = true,
+                        isTabsPanelVisible = if (
+                            viewModel.browserSettings.value.isTabsPanelLock &&
+                            !it.isFindInPageVisible
+                        ) true else it.isTabsPanelVisible
+                    )
+                }
+            }
+        }
         val cardRadiusPx = with(LocalDensity.current) { settings.value.cornerRadiusForLayer(1).dp.toPx() }
         val singlePanelBounds = remember { mutableStateOf<Rect?>(null) }
         val doubleDrawerBounds = remember { mutableStateOf<Rect?>(null) }
@@ -2884,6 +2922,14 @@ fun BottomPanel(
                                                 } else 0f
                                             }
                                             .background(MaterialTheme.colorScheme.surfaceContainer)
+                                            .closingMorphTapToReopen(
+                                                enabled = isMorphInterceptActive,
+                                                progressState = morphProgressState,
+                                                panelBoundsState = doubleDrawerBounds,
+                                                backSquareRectProvider = { viewModel.backSquareRectWin },
+                                                shouldReopen = shouldReopenFromMorph,
+                                                onReopen = reopenFromClosingMorph
+                                            )
                                     )
                                 }
                             }
@@ -2939,8 +2985,15 @@ fun BottomPanel(
                         var effectiveHasUrlHalfPanelVisible by remember { mutableStateOf(hasUrlHalfPanelVisible) }
                         var effectiveAnyRightPanelVisible by remember { mutableStateOf(anyRightPanelVisible) }
 
-                        // preserve last visible panel while sliding out to bottom and avoid double slide on full bar exit
-                        if (isBottomBarShowing) {
+                        val hasAnyLiveBottomPanel = uiState.value.isUrlBarVisible ||
+                            uiState.value.isPermissionPanelVisible ||
+                            uiState.value.isPromptPanelVisible ||
+                            viewModel.confirmationState.value != null ||
+                            viewModel.contextMenuData.value != null ||
+                            viewModel.choiceState.value != null
+
+                        // preserve last visible panel while closing so it morphs cleanly instead of shrinking early
+                        if (isBottomBarShowing && hasAnyLiveBottomPanel) {
                             effectiveHasUrlHalfPanelVisible = hasUrlHalfPanelVisible
                             effectiveAnyRightPanelVisible = anyRightPanelVisible
                             if (anyRightPanelVisible) {
@@ -3231,6 +3284,14 @@ fun BottomPanel(
                                                     } else 0f
                                                 }
                                                 .background(MaterialTheme.colorScheme.surfaceContainer)
+                                                .closingMorphTapToReopen(
+                                                    enabled = isMorphInterceptActive,
+                                                    progressState = morphProgressState,
+                                                    panelBoundsState = doubleUrlHalfBounds,
+                                                    backSquareRectProvider = { viewModel.backSquareRectWin },
+                                                    shouldReopen = shouldReopenFromMorph,
+                                                    onReopen = reopenFromClosingMorph
+                                                )
                                         )
                                     }
                                 }
@@ -3365,6 +3426,14 @@ fun BottomPanel(
                                                             } else 0f
                                                         }
                                                         .background(MaterialTheme.colorScheme.surfaceContainer)
+                                                        .closingMorphTapToReopen(
+                                                            enabled = isMorphInterceptActive,
+                                                            progressState = morphProgressState,
+                                                            panelBoundsState = doubleTabsHalfBounds,
+                                                            backSquareRectProvider = { viewModel.backSquareRectWin },
+                                                            shouldReopen = shouldReopenFromMorph,
+                                                            onReopen = reopenFromClosingMorph
+                                                        )
                                                 )
                                             }
                                         }
@@ -3568,7 +3637,25 @@ fun BottomPanel(
                         onDownloadRowClicked = onDownloadRowClicked,
                         onOpenFolderClicked = onOpenFolderClicked,
                     )
-                    ContextMenuPanel(onDownload = onDownload)
+                    val isContextVisibleLive = viewModel.contextMenuData.value != null
+                    val isContextMenuAlone = !uiState.value.isUrlBarVisible &&
+                        !uiState.value.isPermissionPanelVisible &&
+                        !uiState.value.isPromptPanelVisible &&
+                        viewModel.confirmationState.value == null &&
+                        viewModel.choiceState.value == null
+                    var heldContextSingle by remember { mutableStateOf(isContextVisibleLive) }
+                    SideEffect {
+                        if (isContextVisibleLive) {
+                            heldContextSingle = true
+                        } else if (!isPanelVisiblyMounted || !isContextMenuAlone) {
+                            heldContextSingle = false
+                        }
+                    }
+                    // keep standalone context menu mounted through the close morph back to back square
+                    ContextMenuPanel(
+                        onDownload = onDownload,
+                        isVisibleOverride = isContextVisibleLive || (isContextMenuAlone && isPanelVisiblyMounted && heldContextSingle)
+                    )
                     FindInPagePanel(
                         isVisible = uiState.value.isFindInPageVisible,
                         onFindNext = {
@@ -3603,11 +3690,27 @@ fun BottomPanel(
                             keyboardController?.hide()
                         },
                     )
+                    val isPromptVisibleLive = uiState.value.isPromptPanelVisible
+                    val isPromptAlone = !uiState.value.isUrlBarVisible &&
+                        !uiState.value.isPermissionPanelVisible &&
+                        viewModel.confirmationState.value == null &&
+                        viewModel.contextMenuData.value == null &&
+                        viewModel.choiceState.value == null
+                    var heldPromptSingle by remember { mutableStateOf(isPromptVisibleLive) }
+                    SideEffect {
+                        if (isPromptVisibleLive) {
+                            heldPromptSingle = true
+                        } else if (!isPanelVisiblyMounted || !isPromptAlone) {
+                            heldPromptSingle = false
+                        }
+                    }
+                    // keep standalone prompt mounted through the close morph back to back square
                     PromptPanel(
                         geckoViewRef = geckoViewRef,
                         isUrlBarVisible = effectiveIsUrlBarVisible,
                         onDismiss = onDismiss,
                         state = state,
+                        isVisibleOverride = isPromptVisibleLive || (isPromptAlone && isPanelVisiblyMounted && heldPromptSingle),
                     )
                     SyncPanel(
                         isVisible = uiState.value.isSyncPanelVisible,
@@ -3650,8 +3753,24 @@ fun BottomPanel(
                             uiState.value.isTabsPanelVisible &&
                             !uiState.value.isFindInPageVisible
                     )
+                    val isPermissionVisibleLive = uiState.value.isPermissionPanelVisible
+                    val isPermissionAlone = !uiState.value.isUrlBarVisible &&
+                        !uiState.value.isPromptPanelVisible &&
+                        viewModel.confirmationState.value == null &&
+                        viewModel.contextMenuData.value == null &&
+                        viewModel.choiceState.value == null
+                    var heldPermissionSingle by remember { mutableStateOf(isPermissionVisibleLive) }
+                    SideEffect {
+                        if (isPermissionVisibleLive) {
+                            heldPermissionSingle = true
+                        } else if (!isPanelVisiblyMounted || !isPermissionAlone) {
+                            heldPermissionSingle = false
+                        }
+                    }
+                    // keep standalone permission panel mounted through the close morph back to back square
                     PermissionPanel(
                         isUrlBarVisible = effectiveIsUrlBarVisible,
+                        isVisibleOverride = isPermissionVisibleLive || (isPermissionAlone && isPanelVisiblyMounted && heldPermissionSingle),
                         onAllow = {
                             viewModel.pendingPermissionRequest.value?.let { request ->
                                 if (!request.isSystemRequest) {
@@ -3677,7 +3796,24 @@ fun BottomPanel(
                     )
 
                     suggestionsSection()
-                    ConfirmationPanel()
+                    val isConfirmationVisibleLive = viewModel.confirmationState.value != null
+                    val isConfirmationAlone = !uiState.value.isUrlBarVisible &&
+                        !uiState.value.isPermissionPanelVisible &&
+                        !uiState.value.isPromptPanelVisible &&
+                        viewModel.contextMenuData.value == null &&
+                        viewModel.choiceState.value == null
+                    var heldConfirmationSingle by remember { mutableStateOf(isConfirmationVisibleLive) }
+                    SideEffect {
+                        if (isConfirmationVisibleLive) {
+                            heldConfirmationSingle = true
+                        } else if (!isPanelVisiblyMounted || !isConfirmationAlone) {
+                            heldConfirmationSingle = false
+                        }
+                    }
+                    // keep standalone confirmation panel mounted through the close morph back to back square
+                    ConfirmationPanel(
+                        isVisibleOverride = isConfirmationVisibleLive || (isConfirmationAlone && isPanelVisiblyMounted && heldConfirmationSingle)
+                    )
                     urlBarSection(Modifier)
 
                     // setting options
@@ -3752,6 +3888,14 @@ fun BottomPanel(
                                     } else 0f
                                 }
                                 .background(MaterialTheme.colorScheme.surfaceContainer)
+                                .closingMorphTapToReopen(
+                                    enabled = isMorphInterceptActive,
+                                    progressState = morphProgressState,
+                                    panelBoundsState = singlePanelBounds,
+                                    backSquareRectProvider = { viewModel.backSquareRectWin },
+                                    shouldReopen = shouldReopenFromMorph,
+                                    onReopen = reopenFromClosingMorph
+                                )
                         )
                     }
                 }
@@ -4022,6 +4166,64 @@ private fun LandscapeAppsWrapper(
 
         layout(placeable.width, currentHeight) {
             placeable.place(0, 0)
+        }
+    }
+}
+
+// block taps during open morph and reverse close morph when tapping the shrinking shape
+private fun Modifier.closingMorphTapToReopen(
+    enabled: Boolean,
+    progressState: State<Float>,
+    panelBoundsState: State<Rect?>,
+    backSquareRectProvider: () -> Rect?,
+    shouldReopen: () -> Boolean,
+    onReopen: () -> Unit
+): Modifier = composed {
+    if (!enabled) return@composed this
+    val currentShouldReopen by rememberUpdatedState(shouldReopen)
+    val currentOnReopen by rememberUpdatedState(onReopen)
+    val currentBackSquareRectProvider by rememberUpdatedState(backSquareRectProvider)
+    this.pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            if (down.type == PointerType.Mouse && !currentEvent.buttons.isPrimaryPressed) {
+                return@awaitEachGesture
+            }
+            val t = progressState.value.coerceIn(0f, 1f)
+            val panelRect = panelBoundsState.value
+            val iconRect = currentBackSquareRectProvider()
+            if (panelRect == null || iconRect == null || panelRect.width <= 1f || panelRect.height <= 1f) {
+                return@awaitEachGesture
+            }
+            val w = size.width.toFloat().coerceAtLeast(1f)
+            val h = size.height.toFloat().coerceAtLeast(1f)
+            val scale0 = maxOf(iconRect.width / w, iconRect.height / h).coerceAtLeast(0.01f)
+            val curScale = (scale0 + (1f - scale0) * t).coerceAtLeast(0.01f)
+            val screenW = iconRect.width + (w - iconRect.width) * t
+            val screenH = iconRect.height + (h - iconRect.height) * t
+            val clipW = (screenW / curScale).coerceIn(0f, w)
+            val clipH = (screenH / curScale).coerceIn(0f, h)
+            val clipLeft = (w - clipW) / 2f
+            val clipTop = (h - clipH) / 2f
+            if (down.position.x !in clipLeft..(clipLeft + clipW) ||
+                down.position.y !in clipTop..(clipTop + clipH)
+            ) {
+                return@awaitEachGesture
+            }
+            down.consume()
+            if (currentShouldReopen()) {
+                currentOnReopen()
+            }
+            // consume remainder of this tap so lifting finger does not hit underlying content
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Main)
+                var anyPressed = false
+                for (change in event.changes) {
+                    change.consume()
+                    if (change.pressed) anyPressed = true
+                }
+                if (!anyPressed) break
+            }
         }
     }
 }

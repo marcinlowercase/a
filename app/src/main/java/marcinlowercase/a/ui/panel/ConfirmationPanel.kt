@@ -2,6 +2,7 @@ package marcinlowercase.a.ui.panel
 
 import android.util.Log
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeOut
@@ -30,6 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import marcinlowercase.a.R
 import marcinlowercase.a.core.data_class.activeOnHighlight
+import marcinlowercase.a.core.enum_class.AppState
 import marcinlowercase.a.ui.component.CustomIconButton
 import marcinlowercase.a.ui.viewmodel.LocalBrowserViewModel
 
@@ -40,11 +42,25 @@ fun ConfirmationPanel(
     val viewModel = LocalBrowserViewModel.current
     val uiState = viewModel.uiState.collectAsState()
     val settings = viewModel.browserSettings.collectAsState()
+    val isStandalone = uiState.value.appState == AppState.REGULAR &&
+        (!uiState.value.isBottomPanelVisible || (
+            !uiState.value.isUrlBarVisible &&
+                !uiState.value.isPermissionPanelVisible &&
+                !uiState.value.isPromptPanelVisible &&
+                viewModel.contextMenuData.value == null &&
+                viewModel.choiceState.value == null
+            ))
+
     AnimatedVisibility(
         visible = isVisibleOverride ?: (viewModel.confirmationState.value != null),
         enter = expandVertically(tween(settings.value.animationSpeedForLayer(1))),
-        exit = shrinkVertically(tween(settings.value.animationSpeedForLayer(1))) +
+        // skip vertical shrink when closing with the bottom panel morph
+        exit = if (isStandalone) {
+            ExitTransition.None
+        } else {
+            shrinkVertically(tween(settings.value.animationSpeedForLayer(1))) +
                 fadeOut(tween(settings.value.animationSpeedForLayer(1)))
+        }
     ) {
 
         val state = viewModel.confirmationDisplayState.value ?: return@AnimatedVisibility

@@ -1,6 +1,7 @@
 package marcinlowercase.a.ui.panel
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -28,6 +29,7 @@ import marcinlowercase.a.ui.viewmodel.LocalBrowserViewModel
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.res.stringResource
 import marcinlowercase.a.R
+import marcinlowercase.a.core.enum_class.AppState
 import marcinlowercase.a.ui.component.CustomIconButton
 import kotlin.math.roundToInt
 
@@ -51,14 +53,28 @@ fun PermissionPanel(
         }
     }
 
+    val isStandalone = uiState.value.appState == AppState.REGULAR &&
+        (!uiState.value.isBottomPanelVisible || (
+            !uiState.value.isUrlBarVisible &&
+                !uiState.value.isPromptPanelVisible &&
+                viewModel.confirmationState.value == null &&
+                viewModel.contextMenuData.value == null &&
+                viewModel.choiceState.value == null
+            ))
+
     AnimatedVisibility(
         visible = isVisibleOverride ?: uiState.value.isPermissionPanelVisible,
         enter = expandVertically(animationSpec = tween(settings.value.animationSpeed.roundToInt())) + fadeIn(
             tween(settings.value.animationSpeed.roundToInt())
         ),
-        exit = shrinkVertically(animationSpec = tween(settings.value.animationSpeed.roundToInt())) + fadeOut(
-            tween(settings.value.animationSpeed.roundToInt())
-        )
+        // skip vertical shrink when closing with the bottom panel morph
+        exit = if (isStandalone) {
+            ExitTransition.None
+        } else {
+            shrinkVertically(animationSpec = tween(settings.value.animationSpeed.roundToInt())) + fadeOut(
+                tween(settings.value.animationSpeed.roundToInt())
+            )
+        }
     ) {
 
         val currentRequest = requestToShow ?: return@AnimatedVisibility
