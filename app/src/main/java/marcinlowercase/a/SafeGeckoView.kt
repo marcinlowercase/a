@@ -35,6 +35,7 @@ class SafeGeckoView(context: Context) : GeckoView(context) {
     private var lastWindowVisibility = VISIBLE
     private var isUserPointerActive = false
     private var hasFrameSinceWake = false
+    private var forwardedUpdateForSurface = false
     private var pendingWakeRunnables: MutableList<Runnable>? = null
     private lateinit var observedHolders: MutableSet<SurfaceHolder>
     private lateinit var observedTextureViews: MutableSet<TextureView>
@@ -43,16 +44,19 @@ class SafeGeckoView(context: Context) : GeckoView(context) {
         private val original: TextureView.SurfaceTextureListener
     ) : TextureView.SurfaceTextureListener {
         override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+            forwardedUpdateForSurface = false
             original.onSurfaceTextureAvailable(surface, width, height)
             wakeCompositor(preserveExternalFocus = true)
         }
 
         override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+            forwardedUpdateForSurface = false
             original.onSurfaceTextureSizeChanged(surface, width, height)
             wakeCompositor(preserveExternalFocus = true)
         }
 
         override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+            forwardedUpdateForSurface = false
             cancelPendingWakes()
             val handled = original.onSurfaceTextureDestroyed(surface)
             // re-assert active state after geckoview deactivates session on surface loss
@@ -67,7 +71,11 @@ class SafeGeckoView(context: Context) : GeckoView(context) {
         override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
             hasFrameSinceWake = true
             cancelPendingWakes()
-            original.onSurfaceTextureUpdated(surface)
+            // forward only once per surface/session cycle to prevent per-frame Surface leaks
+            if (!forwardedUpdateForSurface) {
+                forwardedUpdateForSurface = true
+                original.onSurfaceTextureUpdated(surface)
+            }
         }
     }
 
@@ -103,6 +111,10 @@ class SafeGeckoView(context: Context) : GeckoView(context) {
                 }
             }
         )
+    }
+
+    fun resetSurfaceUpdateGate() {
+        forwardedUpdateForSurface = false
     }
 
     private fun attachSurfaceCallbacksRecursive(view: View) {

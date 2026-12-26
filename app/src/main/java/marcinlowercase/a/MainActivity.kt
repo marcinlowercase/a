@@ -3345,6 +3345,7 @@ fun BrowserScreen(
             if (!uiState.value.isFocusOnUrlTextField) {
                 textFieldState.setTextAndPlaceCursorAtEnd(currentUrl.toDomain())
             }
+            (geckoViewRef.value as? SafeGeckoView)?.resetSurfaceUpdateGate()
         }
         LaunchedEffect(viewModel.choiceState.value) {
             if (viewModel.choiceState.value != null)
@@ -4110,7 +4111,10 @@ fun BrowserScreen(
                 },
                 onContentPaintedFun = { eventTabId ->
                     if (eventTabId == viewModel.activeTab?.id) {
-                        (geckoViewRef.value as? SafeGeckoView)?.wakeCompositor()
+                        (geckoViewRef.value as? SafeGeckoView)?.let { sgv ->
+                            sgv.resetSurfaceUpdateGate()
+                            sgv.wakeCompositor()
+                        }
                         sampleTrigger++
                     }
                 },
@@ -5059,6 +5063,7 @@ fun BrowserScreen(
                                                                 }
                                                                 geckoView.setSession(activeSession)
                                                                 activeSession.setActive(true)
+                                                                geckoView.resetSurfaceUpdateGate()
                                                                 geckoView.wakeCompositor()
                                                             }
                                                             if (currentTab != null) {

@@ -46,6 +46,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -279,6 +280,11 @@ fun BackSquare(
         !uiState.value.isOnFullscreenVideo &&
         !uiState.value.isOtherPanelVisible &&
         !viewModel.isStandaloneMode.value
+    val isClosingTailIconVisible = !uiState.value.isBottomPanelVisible &&
+        viewModel.isBottomPanelMorphMounted.value &&
+        !uiState.value.isOnFullscreenVideo &&
+        !uiState.value.isOtherPanelVisible &&
+        !viewModel.isStandaloneMode.value
 
     SideEffect {
         hadBackSquareOnScreen = isBackSquareBoxVisible
@@ -298,20 +304,40 @@ fun BackSquare(
         )
     }
     var currentFrameIndex by remember { mutableIntStateOf(0) }
-    val currentDelayMillis = remember { Animatable(100f) }
+    val currentFps = remember { Animatable(10f) }
 
     LaunchedEffect(uiState.value.isLoading) {
-        val targetDelay = if (uiState.value.isLoading) 40f else 100f
-        currentDelayMillis.animateTo(
-            targetValue = targetDelay,
-            animationSpec = tween(durationMillis = if (uiState.value.isLoading) 40 else 5000)
-        )
+        if (uiState.value.isLoading) {
+            // jump straight to loading speed so fast page loads show clear feedback
+            currentFps.snapTo(50f)
+        } else {
+            // decelerate quickly so back-to-back link clicks still show clear contrast
+            currentFps.animateTo(
+                targetValue = 10f,
+                animationSpec = tween(durationMillis = 600)
+            )
+        }
     }
 
-    LaunchedEffect(Unit) {
+    val isLogoIconVisible = isBackSquareBoxVisible || isClosingTailIconVisible
+    LaunchedEffect(isLogoIconVisible) {
+        if (!isLogoIconVisible) return@LaunchedEffect
+        var lastFrameNanos = 0L
+        var frameAccumulator = 0f
         while (true) {
-            delay(currentDelayMillis.value.toLong().milliseconds)
-            currentFrameIndex = (currentFrameIndex + 1) % frames.size
+            withFrameNanos { frameNanos ->
+                if (lastFrameNanos != 0L) {
+                    val deltaSeconds = ((frameNanos - lastFrameNanos) / 1_000_000_000f)
+                        .coerceIn(0f, 0.05f)
+                    frameAccumulator += deltaSeconds * currentFps.value
+                    val step = frameAccumulator.toInt()
+                    if (step > 0) {
+                        frameAccumulator -= step
+                        currentFrameIndex = (currentFrameIndex + step) % frames.size
+                    }
+                }
+                lastFrameNanos = frameNanos
+            }
         }
     }
 
@@ -705,11 +731,6 @@ fun BackSquare(
     }
 
     // reveal icon dead-center inside the final plain-color stretch of the shrink morph
-    val isClosingTailIconVisible = !uiState.value.isBottomPanelVisible &&
-        viewModel.isBottomPanelMorphMounted.value &&
-        !uiState.value.isOnFullscreenVideo &&
-        !uiState.value.isOtherPanelVisible &&
-        !viewModel.isStandaloneMode.value
     if (isClosingTailIconVisible) {
         Box(
             modifier = Modifier
