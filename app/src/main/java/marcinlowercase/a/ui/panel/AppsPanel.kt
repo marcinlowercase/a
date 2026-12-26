@@ -360,9 +360,15 @@ fun AppsPanel(
                                                     app.url
                                                 )
                                                 viewModel.updateUI {
+                                                    val keepBottomOpen = it.isPermissionPanelVisible ||
+                                                        it.isPromptPanelVisible ||
+                                                        viewModel.confirmationState.value != null
+                                                    // flip both flags together so url bar and apps panel morph before clearing
                                                     it.copy(
-                                                        isSettingsPanelVisible = false,
-                                                        isUrlBarVisible = false
+                                                        isSettingsPanelVisible = if (keepBottomOpen) false else it.isSettingsPanelVisible,
+                                                        isUrlBarVisible = false,
+                                                        isTabsPanelVisible = if (keepBottomOpen) false else it.isTabsPanelVisible,
+                                                        isBottomPanelVisible = if (keepBottomOpen) it.isBottomPanelVisible else false
                                                     )
                                                 }
                                             }

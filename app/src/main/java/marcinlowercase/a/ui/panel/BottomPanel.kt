@@ -3235,8 +3235,18 @@ fun BottomPanel(
                                                     }
                                                     textFieldState.setTextAndPlaceCursorAtEnd(app.url.toDomain())
                                                     webViewLoad(activeSession, app.url, context)
-                                                    viewModel.updateUI { it.copy(isSettingsPanelVisible = false) }
-                                                    viewModel.updateUI { it.copy(isUrlBarVisible = false) }
+                                                    viewModel.updateUI {
+                                                        val keepBottomOpen = it.isPermissionPanelVisible ||
+                                                            it.isPromptPanelVisible ||
+                                                            viewModel.confirmationState.value != null
+                                                        // flip both flags together so url bar and apps panel morph before clearing
+                                                        it.copy(
+                                                            isSettingsPanelVisible = if (keepBottomOpen) false else it.isSettingsPanelVisible,
+                                                            isUrlBarVisible = false,
+                                                            isTabsPanelVisible = if (keepBottomOpen) false else it.isTabsPanelVisible,
+                                                            isBottomPanelVisible = if (keepBottomOpen) it.isBottomPanelVisible else false
+                                                        )
+                                                    }
                                                 },
                                                 addAppToPin = {
                                                     textFieldState.setTextAndPlaceCursorAtEnd("")
@@ -3836,8 +3846,18 @@ fun BottomPanel(
                                     }
                                     textFieldState.setTextAndPlaceCursorAtEnd(app.url.toDomain())
                                     webViewLoad(activeSession, app.url, context)
-                                    viewModel.updateUI { it.copy(isSettingsPanelVisible = false) }
-                                    viewModel.updateUI { it.copy(isUrlBarVisible = false) }
+                                    viewModel.updateUI {
+                                        val keepBottomOpen = it.isPermissionPanelVisible ||
+                                            it.isPromptPanelVisible ||
+                                            viewModel.confirmationState.value != null
+                                        // flip both flags together so url bar and apps panel morph before clearing
+                                        it.copy(
+                                            isSettingsPanelVisible = if (keepBottomOpen) false else it.isSettingsPanelVisible,
+                                            isUrlBarVisible = false,
+                                            isTabsPanelVisible = if (keepBottomOpen) false else it.isTabsPanelVisible,
+                                            isBottomPanelVisible = if (keepBottomOpen) it.isBottomPanelVisible else false
+                                        )
+                                    }
                                 },
                                 addAppToPin = {
                                     viewModel.updateUI { it.copy(isPinningApp = true) }
