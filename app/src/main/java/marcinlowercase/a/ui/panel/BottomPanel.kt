@@ -3256,15 +3256,31 @@ fun BottomPanel(
                                                             isAppsPanelVisible = false
                                                         )
                                                     }
-                                                    openLandscapeUrlInput(KeyboardShortcutManager.UrlFocusAction.EMPTY)
+                                                    // use fullscreen text input only when screen height requires it
+                                                    if (currentUseFullscreenTextInput) {
+                                                        openLandscapeUrlInput(KeyboardShortcutManager.UrlFocusAction.EMPTY)
+                                                    } else {
+                                                        urlBarFocusRequester.requestFocus()
+                                                        keyboardController?.show()
+                                                    }
                                                 },
                                                 createNewProfile = {
                                                     viewModel.updateUI { it.copy(isCreatingProfile = true) }
-                                                    openLandscapeUrlInput(KeyboardShortcutManager.UrlFocusAction.EMPTY)
+                                                    if (currentUseFullscreenTextInput) {
+                                                        openLandscapeUrlInput(KeyboardShortcutManager.UrlFocusAction.EMPTY)
+                                                    } else {
+                                                        urlBarFocusRequester.requestFocus()
+                                                        keyboardController?.show()
+                                                    }
                                                 },
                                                 renameProfile = {
                                                     viewModel.updateUI { it.copy(isRenamingProfile = true) }
-                                                    openLandscapeUrlInput(KeyboardShortcutManager.UrlFocusAction.EMPTY)
+                                                    if (currentUseFullscreenTextInput) {
+                                                        openLandscapeUrlInput(KeyboardShortcutManager.UrlFocusAction.EMPTY)
+                                                    } else {
+                                                        urlBarFocusRequester.requestFocus()
+                                                        keyboardController?.show()
+                                                    }
                                                 },
                                                 deleteProfile = {
                                                     viewModel.updateUI {
