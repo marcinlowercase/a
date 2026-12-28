@@ -1,6 +1,7 @@
 package marcinlowercase.a.ui.panel
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -52,6 +53,7 @@ import marcinlowercase.a.core.function.getFaviconUrlFromGoogleServer
 import marcinlowercase.a.ui.viewmodel.LocalBrowserViewModel
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.res.stringResource
 import marcinlowercase.a.core.function.mouseHorizontalPagerScroll
@@ -238,10 +240,31 @@ fun TabsPanel(
         pageCount = { viewModel.tabs.size + 2 }
     )
 
+    val effectiveVisible = isVisibleOverride ?: (uiState.value.isTabsPanelVisible && !uiState.value.isFindInPageVisible)
+    val tabsVisibilityState = remember { MutableTransitionState(effectiveVisible) }
+    tabsVisibilityState.targetState = effectiveVisible
+    val isBottomPanelHidden = !uiState.value.isBottomPanelVisible && !viewModel.isBottomPanelMorphMounted.value
+    val isTabsFullyHidden = !tabsVisibilityState.currentState && !tabsVisibilityState.targetState && tabsVisibilityState.isIdle
+
+    // sync immediately on tab or profile changes without disturbing an active exit animation
     LaunchedEffect(activeTabIndex, viewModel.tabs.size, viewModel.activeProfileId.value) {
-        if (pagerState.currentPage != activeTabIndex + 1) {
-            if (uiState.value.isTabsPanelVisible) pagerState.animateScrollToPage(activeTabIndex + 1)
-            else pagerState.requestScrollToPage(activeTabIndex + 1)
+        val targetPage = (activeTabIndex + 1).coerceIn(0, viewModel.tabs.size + 1)
+        if (pagerState.currentPage != targetPage) {
+            if (isBottomPanelHidden || isTabsFullyHidden) {
+                pagerState.requestScrollToPage(targetPage)
+            } else if (effectiveVisible) {
+                pagerState.animateScrollToPage(targetPage)
+            }
+        }
+    }
+
+    // reset scrolled tab pager offscreen only after the tabs panel or bottom panel finishes hiding
+    LaunchedEffect(isBottomPanelHidden, isTabsFullyHidden) {
+        if (isBottomPanelHidden || isTabsFullyHidden) {
+            val targetPage = (activeTabIndex + 1).coerceIn(0, viewModel.tabs.size + 1)
+            if (pagerState.currentPage != targetPage || pagerState.currentPageOffsetFraction != 0f) {
+                pagerState.requestScrollToPage(targetPage)
+            }
         }
     }
 
@@ -254,7 +277,7 @@ fun TabsPanel(
     }
 
     AnimatedVisibility(
-        visible = isVisibleOverride ?: (uiState.value.isTabsPanelVisible && !uiState.value.isFindInPageVisible),
+        visibleState = tabsVisibilityState,
         enter = expandVertically(tween(settings.value.animationSpeedForLayer(1))) + fadeIn(tween(settings.value.animationSpeedForLayer(1))),
         exit = shrinkVertically(tween(settings.value.animationSpeedForLayer(1))) + fadeOut(tween(settings.value.animationSpeedForLayer(1)))
     ) {
