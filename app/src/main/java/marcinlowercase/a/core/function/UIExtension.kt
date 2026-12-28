@@ -220,6 +220,18 @@ fun getFaviconUrlFromGoogleServer(pageUrl: String): String {
 }
 
 fun String.toDomain(): String {
+    // shorten data uris so huge base64 strings do not break url bar layout or site setting keys
+    val trimmedStart = this.trimStart()
+    if (trimmedStart.startsWith("data:", ignoreCase = true)) {
+        val mediaType = trimmedStart.substring(5)
+            .substringBefore(',')
+            .substringBefore(';')
+            .trim()
+            .lowercase()
+            .take(64)
+        return if (mediaType.isNotBlank()) "data:$mediaType" else "data:"
+    }
+
     val virtual = marcinlowercase.a.core.server.LocalAppServer.toVirtualUrl(this)
     if (virtual.startsWith(marcinlowercase.a.core.server.LocalAppServer.VIRTUAL_SCHEME, ignoreCase = true)) {
         val formatted = marcinlowercase.a.core.server.LocalAppServer.formatForDisplay(virtual)

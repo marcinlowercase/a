@@ -95,7 +95,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.Icon
@@ -542,7 +541,8 @@ fun BottomPanel(
         }
         val clipboard = LocalClipboard.current
 
-        val customIconUrlState = rememberTextFieldState("")
+        // avoid saving pasted svg code or data image uris into the binder saved state bundle
+        val customIconUrlState = remember { TextFieldState("") }
         val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
 
 

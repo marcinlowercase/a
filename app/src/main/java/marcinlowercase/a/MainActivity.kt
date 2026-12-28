@@ -74,7 +74,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -1585,7 +1585,8 @@ fun BrowserScreen(
     val hapticFeedback = LocalHapticFeedback.current
 
 
-    val textFieldState = rememberTextFieldState(viewModel.activeTab!!.currentURL)
+    // avoid saving large urls, data uris, or raw html into the binder saved state bundle
+    val textFieldState = remember { TextFieldState(viewModel.activeTab!!.currentURL.toDomain()) }
 
 
     val currentDomain = viewModel.siteSettingsManager.getDomain(viewModel.activeTab?.currentURL)
