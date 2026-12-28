@@ -504,7 +504,8 @@ fun BottomPanel(
             derivedStateOf { morphAnim.value < 0.999f }
         }
         val isDrawerMorphing = usePixelMorph && (isMorphActive || isMorphAnimating || !shouldShowPanel)
-        val isMorphInterceptActive = usePixelMorph && isPanelVisiblyMounted && (isMorphActive || isMorphAnimating || !shouldShowPanel)
+        // only intercept taps while closing so opening panels (including the url bar) are immediately interactive
+        val isMorphInterceptActive = usePixelMorph && isPanelVisiblyMounted && !shouldShowPanel
         val currentHeldUrlBarVisible by rememberUpdatedState(heldUrlBarVisible)
         val shouldReopenFromMorph: () -> Boolean = {
             !viewModel.uiState.value.isBottomPanelVisible && currentHeldUrlBarVisible
@@ -2454,6 +2455,7 @@ fun BottomPanel(
                                 uiState.value.isPinningApp ||
                                 uiState.value.isCreatingProfile ||
                                 uiState.value.isRenamingProfile
+                        val urlOverlayCoordsRef = remember { mutableStateOf<LayoutCoordinates?>(null) }
 
                         if (uiState.value.isUrlOverlayBoxVisible && !uiState.value.isFocusOnUrlTextField && !isInlineSpecialInput) Box(
                             modifier = Modifier
@@ -2463,6 +2465,9 @@ fun BottomPanel(
                                 )
                                 .clip(RoundedCornerShape(settings.value.cornerRadiusForLayer(1).dp))
                                 .matchParentSize()
+                                .onGloballyPositioned { coords ->
+                                    urlOverlayCoordsRef.value = if (coords.isAttached) coords else null
+                                }
                                 .pointerInput(Unit) {
                                     val gestureScope = CoroutineScope(currentCoroutineContext())
                                     awaitEachGesture {
@@ -2470,6 +2475,12 @@ fun BottomPanel(
                                         if (down.type == PointerType.Mouse && !currentEvent.buttons.isPrimaryPressed) {
                                             return@awaitEachGesture
                                         }
+
+                                        // track window coordinates so expanding morph scale does not cancel tap or hold
+                                        val startWinPos = urlOverlayCoordsRef.value
+                                            ?.takeIf { it.isAttached }
+                                            ?.localToWindow(down.position)
+                                        var lastWinPos = startWinPos
 
                                         var isLongPressActive = false
                                         val longPressJob = gestureScope.launch {
@@ -2499,10 +2510,20 @@ fun BottomPanel(
                                                 break
                                             }
 
+                                            val curWinPos = urlOverlayCoordsRef.value
+                                                ?.takeIf { it.isAttached }
+                                                ?.localToWindow(change.position)
+
                                             if (isLongPressActive) {
                                                 change.consume()
-                                                horizontalDragAccumulator += change.position.x - change.previousPosition.x
-                                                verticalDragAccumulator += change.position.y - change.previousPosition.y
+                                                if (curWinPos != null && lastWinPos != null) {
+                                                    horizontalDragAccumulator += curWinPos.x - lastWinPos.x
+                                                    verticalDragAccumulator += curWinPos.y - lastWinPos.y
+                                                } else {
+                                                    horizontalDragAccumulator += change.position.x - change.previousPosition.x
+                                                    verticalDragAccumulator += change.position.y - change.previousPosition.y
+                                                }
+                                                lastWinPos = curWinPos
 
                                                 val newAction = when {
                                                     verticalDragAccumulator < verticalCancelThreshold -> {
@@ -2528,10 +2549,15 @@ fun BottomPanel(
                                                 }
                                                 setActiveNavAction(newAction)
                                             } else {
-                                                val totalDist = kotlin.math.hypot(
-                                                    (change.position.x - down.position.x).toDouble(),
-                                                    (change.position.y - down.position.y).toDouble()
-                                                )
+                                                lastWinPos = curWinPos
+                                                val totalDist = if (curWinPos != null && startWinPos != null) {
+                                                    (curWinPos - startWinPos).getDistance()
+                                                } else {
+                                                    kotlin.math.hypot(
+                                                        (change.position.x - down.position.x).toDouble(),
+                                                        (change.position.y - down.position.y).toDouble()
+                                                    ).toFloat()
+                                                }
                                                 if (totalDist > viewConfiguration.touchSlop) {
                                                     movedBeforeLongPress = true
                                                     longPressJob.cancel()
@@ -4206,7 +4232,7 @@ private fun LandscapeAppsWrapper(
     }
 }
 
-// block taps during open morph and reverse close morph when tapping the shrinking shape
+// reverse close morph when tapping the shrinking shape
 private fun Modifier.closingMorphTapToReopen(
     enabled: Boolean,
     progressState: State<Float>,
