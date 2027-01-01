@@ -189,9 +189,7 @@ class GeckoManager(private val context: Context) {
                 prefs:
                   dom.webgpu.enabled: true
                   dom.webgpu.workers.enabled: true
-                  layers.gpu-process.enabled: false
-                  layers.gpu-process.force-enabled: false
-                  widget.android.use-surfacecontrol: false
+                  gfx.webgpu.ignore-blocklist: true
                   media.block-autoplay-until-in-foreground: false
                   media.autoplay.blocking_policy: 0
                   dom.suspend_inactive.enabled: false
