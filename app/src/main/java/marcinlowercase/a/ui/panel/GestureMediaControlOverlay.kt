@@ -128,6 +128,7 @@ fun GestureMediaControlOverlay(
                     }
 
                     var endedByCancel = false
+                    var wasHolding2x = false
 
                     try {
                         while (true) {
@@ -206,6 +207,8 @@ fun GestureMediaControlOverlay(
                     } finally {
                         holdJob.cancel()
                         if (isHolding2x) {
+                            // remember hold state before resetting so release does not toggle bars as a tap
+                            wasHolding2x = true
                             isHolding2x = false
                             viewModel.geckoManager.sendVideoCommand("stop_2x")
                             if (statusAction.value is VideoStatusAction.Speed2x) {
@@ -229,7 +232,7 @@ fun GestureMediaControlOverlay(
                     } else if (dragMode == 2) {
                         lastSeekTapTimeMs = 0L
                         lastSeekDirection = 0
-                    } else if (!isHolding2x) {
+                    } else if (!wasHolding2x) {
                         if (isContinuationSeek || isPotentialDoubleTap) {
                             lastTapTimeMs = 0L
                             when (tapDirection) {
