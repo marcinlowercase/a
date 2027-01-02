@@ -67,6 +67,7 @@ data class BrowserUIState(
     val windowMode: WindowMode = WindowMode.FULLSCREEN,
     val layoutMode: LayoutMode = LayoutMode.SINGLE,
     val useFullscreenTextInput: Boolean = false,
+    val isCompactDoubleLayout: Boolean = false,
     val currentDisplayId: Int = 0,
     val isExternalDisplay: Boolean = false,
     val isLandscape: Boolean = false,

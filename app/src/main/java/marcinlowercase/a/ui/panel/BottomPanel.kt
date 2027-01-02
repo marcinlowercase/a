@@ -629,10 +629,10 @@ fun BottomPanel(
         val landscapeAppsHeightDp = settings.value.maxContainerSizeForLayer(
             3,
             uiState.value.windowMode,
-            isDoubleLayout = true,
+            isDoubleLayout = uiState.value.isCompactDoubleLayout,
             listHeightOverride = settings.value.getAppsListHeight(
                 uiState.value.windowMode,
-                isDoubleLayout = true,
+                isDoubleLayout = uiState.value.isCompactDoubleLayout,
                 ignoreSplitClamp = ignoreSplitClamp
             ),
             ignoreSplitClamp = ignoreSplitClamp
@@ -1980,7 +1980,7 @@ fun BottomPanel(
                             max = settings.value.maxContainerSizeForLayer(
                                 3,
                                 uiState.value.windowMode,
-                                isDoubleLayout = isLandscapeLayout,
+                                isDoubleLayout = uiState.value.isCompactDoubleLayout,
                                 ignoreSplitClamp = ignoreSplitClamp
                             ).dp
                         ),

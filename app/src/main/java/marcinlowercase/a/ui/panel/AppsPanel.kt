@@ -101,18 +101,18 @@ fun AppsPanel(
 //                settings.value.padding * numberOfPaddings
 //                ).dp
 
-    val inLandscape = uiState.value.layoutMode == LayoutMode.DOUBLE && !uiState.value.isOnFullscreenVideo
+    val isCompactDouble = uiState.value.isCompactDoubleLayout && !uiState.value.isOnFullscreenVideo
     val ignoreSplitClamp = (uiState.value.layoutMode == LayoutMode.FLOATING && !uiState.value.isOnFullscreenVideo) ||
         uiState.value.isExternalDisplay
     val appsListHeight = settings.value.getAppsListHeight(
         uiState.value.windowMode,
-        isDoubleLayout = inLandscape,
+        isDoubleLayout = isCompactDouble,
         ignoreSplitClamp = ignoreSplitClamp
     )
     val maxPanelHeight = settings.value.maxContainerSizeForLayer(
         3,
         uiState.value.windowMode,
-        isDoubleLayout = inLandscape,
+        isDoubleLayout = isCompactDouble,
         listHeightOverride = appsListHeight,
         ignoreSplitClamp = ignoreSplitClamp
     ).dp

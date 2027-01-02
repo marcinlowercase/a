@@ -3495,20 +3495,31 @@ fun BrowserScreen(
             hasPhysicalKeyboard = hasPhysicalKeyboard,
             isVirtualKeyboardVisible = isKeyboardVisible || isLandscapeOverlayOpen
         )
-        LaunchedEffect(targetLayoutMode, targetUseFullscreenInput, uiState.value.isOnFullscreenVideo) {
+        // only clamp double layout list heights on short screens such as phones in landscape
+        val targetIsCompactDoubleLayout = targetLayoutMode == LayoutMode.DOUBLE &&
+            stableWindowHeightDp in 1 until 520
+        LaunchedEffect(
+            targetLayoutMode,
+            targetUseFullscreenInput,
+            targetIsCompactDoubleLayout,
+            uiState.value.isOnFullscreenVideo
+        ) {
             val resolvedLayoutMode = if (uiState.value.isOnFullscreenVideo) {
                 uiState.value.layoutMode
             } else {
                 targetLayoutMode
             }
             val resolvedUseFullscreenInput = !uiState.value.isOnFullscreenVideo && targetUseFullscreenInput
+            val resolvedCompactDoubleLayout = !uiState.value.isOnFullscreenVideo && targetIsCompactDoubleLayout
             if (uiState.value.layoutMode != resolvedLayoutMode ||
-                uiState.value.useFullscreenTextInput != resolvedUseFullscreenInput
+                uiState.value.useFullscreenTextInput != resolvedUseFullscreenInput ||
+                uiState.value.isCompactDoubleLayout != resolvedCompactDoubleLayout
             ) {
                 viewModel.updateUI {
                     it.copy(
                         layoutMode = resolvedLayoutMode,
-                        useFullscreenTextInput = resolvedUseFullscreenInput
+                        useFullscreenTextInput = resolvedUseFullscreenInput,
+                        isCompactDoubleLayout = resolvedCompactDoubleLayout
                     )
                 }
             }

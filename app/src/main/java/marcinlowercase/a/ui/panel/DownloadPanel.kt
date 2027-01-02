@@ -112,7 +112,7 @@ fun DownloadPanel(
                             max = settings.value.maxContainerSizeForLayer(
                                 3,
                                 uiState.value.windowMode,
-                                isDoubleLayout = uiState.value.layoutMode == LayoutMode.DOUBLE && !uiState.value.isOnFullscreenVideo,
+                                isDoubleLayout = uiState.value.isCompactDoubleLayout && !uiState.value.isOnFullscreenVideo,
                                 ignoreSplitClamp = (uiState.value.layoutMode == LayoutMode.FLOATING && !uiState.value.isOnFullscreenVideo) ||
                                     uiState.value.isExternalDisplay
                             ).dp
